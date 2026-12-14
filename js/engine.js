@@ -2440,6 +2440,9 @@
     }
     updateHud();
     if (state.hp <= 0) {
+      if (typeof state.resetAnalog === 'function') state.resetAnalog();
+      if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
+      state.keysDown = {};
       state.battle = { monObj: { def: { name: ownerName || '敵方攻擊', isBoss: !!isBoss }, hp: 0, maxHp: 65, isBoss: !!isBoss }, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
       renderBattleOverlay();
     }
@@ -2825,6 +2828,9 @@
         if (isPosFreeForHero(pushX, pushY)) { state.px = pushX; state.py = pushY; }
         updateHud();
         if (state.hp <= 0) {
+          if (typeof state.resetAnalog === 'function') state.resetAnalog();
+          if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
+          state.keysDown = {};
           state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
           renderBattleOverlay();
         }
@@ -5410,7 +5416,7 @@
             zoneId: dp.zoneId,
             x: validDropTile ? dp.x : dropZoneMap.spawn.x,
             y: validDropTile ? dp.y : dropZoneMap.spawn.y,
-            prevHeroId: getActiveHeroId(),
+            prevHeroId: (state.heroBuild && state.heroBuild.heroId) || 'zhen',
             droppedAtMs: Date.now()
           };
           showToast('💸 支付 ' + pen.coinCost + ' 🪙 復活！🎒【' + pen.dropItem.name + '】掉落在陣亡地點，快走回去撿回！');
@@ -5418,6 +5424,11 @@
           showToast('💸 支付 ' + pen.coinCost + ' 🪙 滿心復活回到起點！');
         }
         state.battle = null;
+        state.enemyProjectiles = [];
+        state.enemyHazards = [];
+        if (typeof state.resetAnalog === 'function') state.resetAnalog();
+        if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
+        state.keysDown = {};
         state.px = zMap.spawn.x;
         state.py = zMap.spawn.y;
         state.hp = getMaxHp();
