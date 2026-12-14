@@ -17,6 +17,7 @@
   const FAST_BASE_MS = 12500;
   const UNIT4_PORTAL_POS = { x: 22, y: 4 };
   const DRAGON_SET_IDS = ['eq_head_dragon_helm', 'eq_cape_dragon_armor', 'eq_wpn_black_dragon_sword'];
+  const TEACHER_ADMIN_PIN = '03170317';
 
   function isFinalDragonMonster(m) {
     return !!(m && m.def && m.def.id === 'boss_tech_dragon');
@@ -135,6 +136,10 @@
       const notes = [523, 659, 784, 1046];
       const self = this;
       notes.forEach(function (f, i) { self.tone(f, 0.18, 'triangle', 0.1, i * 0.1); });
+    },
+    playShieldBlock: function () {
+      this.tone(680, 0.08, 'triangle', 0.11, 0);
+      this.tone(420, 0.11, 'square', 0.07, 0.05);
     }
   };
 
@@ -145,6 +150,9 @@
     teacherClassCode: '607',
     seatNo: '',
     pinHash: '',
+    pinCode: '',
+    teacherPinUnlocked: false,
+    teacherPinError: '',
     accountRecord: null,
     activeSlotId: '1',
     pendingResetAction: null,
@@ -206,6 +214,8 @@
     floatTexts: [],
     bakedMapCanvas: null,
     bakedZoneId: '',
+    bossShieldUnlockedZone: {},
+    lastShieldToastMs: 0,
 
     hoverLandmarkId: null,
     activeLandmark: null,
@@ -768,6 +778,7 @@
     state.accountRecord.schemaVersion = 2;
     state.accountRecord.classCode = cc;
     state.accountRecord.pinHash = state.pinHash;
+    if (state.pinCode) state.accountRecord.pinCode = state.pinCode;
     state.accountRecord.updatedAt = Date.now();
     state.accountRecord.slots[sid] = buildSlotRecord();
     return state.accountRecord;
@@ -972,6 +983,7 @@
     const zMap = window.U3_MAPS.getZoneMap(zoneId);
     const zDef = getZoneDef(zoneId);
     state.zoneId = zMap.id;
+    delete state.bossShieldUnlockedZone[zMap.id];
     const pt = spawnMode === 'return' ? zMap.returnSpawn : zMap.spawn;
     state.px = pt.x;
     state.py = pt.y;
@@ -1009,6 +1021,58 @@
     return lms.filter(function (l) { return !!state.readLandmarks[l.id]; }).length;
   }
 
+  function getBossShieldStatus() {
+    const mons = Array.isArray(state.zoneMonsters) ? state.zoneMonsters : [];
+    const lms = Array.isArray(state.zoneLandmarks) ? state.zoneLandmarks : [];
+    const remainingMobs = mons.filter(function (m) { return m && !m.isBoss && !m.defeated; }).length;
+    const totalMobs = mons.filter(function (m) { return m && !m.isBoss; }).length;
+    const remainingLandmarks = lms.filter(function (lm) { return lm && !state.readLandmarks[lm.id]; }).length;
+    const totalLandmarks = lms.length;
+    return {
+      shielded: remainingMobs > 0 || remainingLandmarks > 0,
+      remainingMobs: remainingMobs,
+      totalMobs: totalMobs,
+      remainingLandmarks: remainingLandmarks,
+      totalLandmarks: totalLandmarks,
+      readLandmarks: totalLandmarks - remainingLandmarks
+    };
+  }
+
+  function handleBlockedBossShield(monObj) {
+    if (!monObj) return;
+    const nowMs = performance.now();
+    const sh = getBossShieldStatus();
+    monObj.shieldFlashUntil = nowMs + 280;
+    AudioEngine.playShieldBlock();
+    spawnFloatText(monObj.x, monObj.y - 0.75, '🛡️ 防護罩！', '#38BDF8');
+    for (let k = 0; k < 6; k += 1) {
+      const ang = (Math.PI * 2 * k) / 6;
+      state.particles.push({
+        x: monObj.x + Math.cos(ang) * 0.5,
+        y: monObj.y + Math.sin(ang) * 0.5,
+        vx: Math.cos(ang) * 2.8,
+        vy: Math.sin(ang) * 2.8 - 0.6,
+        color: k % 2 === 0 ? '#38BDF8' : '#FACC15',
+        until: nowMs + 320
+      });
+    }
+    if (nowMs - (state.lastShieldToastMs || 0) >= 1200) {
+      state.lastShieldToastMs = nowMs;
+      showToast('🛡️ 魔王防護罩啟動中！尚餘 ' + sh.remainingMobs + ' 隻小怪、' + sh.remainingLandmarks + ' 座資訊地標未完成！');
+    }
+  }
+
+  function checkAndAnnounceBossShieldBreak() {
+    const bossAlive = (state.zoneMonsters || []).some(function (m) { return m && m.isBoss && !m.defeated; });
+    if (!bossAlive) return;
+    const sh = getBossShieldStatus();
+    if (!sh.shielded && !state.bossShieldUnlockedZone[state.zoneId]) {
+      state.bossShieldUnlockedZone[state.zoneId] = true;
+      AudioEngine.playVictory();
+      showToast('💥 魔王防護罩已解除！快去挑戰本區魔王！');
+    }
+  }
+
   /* ---------- 經典薩爾達風愛心 HUD 更新 ---------- */
   function renderHeartsHUD() {
     const container = document.getElementById('heartsContainer');
@@ -1042,9 +1106,13 @@
     if (levelPill) levelPill.textContent = 'Lv.' + state.level;
     if (coinPill) coinPill.textContent = String(state.coins);
 
-    const reqLm = Number(zDef.requiredLandmarks || 2);
-    const curRead = getZoneReadCount(state.zoneId);
-    if (keyPill) keyPill.textContent = Math.min(curRead, reqLm) + '/' + reqLm;
+    const sh = getBossShieldStatus();
+    const totalZoneLm = sh.totalLandmarks || Number(zDef.requiredLandmarks || 2);
+    const curRead = sh.readLandmarks;
+    if (keyPill) {
+      keyPill.textContent = curRead + '/' + totalZoneLm + (sh.remainingMobs > 0 ? ('·剩' + sh.remainingMobs + '怪') : (sh.remainingLandmarks === 0 ? '·解封' : ''));
+      keyPill.title = '地標資訊已讀 ' + curRead + '/' + totalZoneLm + '，地圖尚餘小怪 ' + sh.remainingMobs + ' 隻（全部完成即解除魔王防護罩）';
+    }
     if (bossPill) bossPill.textContent = '👑 ' + state.defeatedBosses.length + '/5區';
 
     const maxHp = getMaxHp();
@@ -1276,11 +1344,13 @@
       updateHud();
       saveProgress(true);
       const zDef = getZoneDef(state.zoneId);
-      const reqLm = Number(zDef.requiredLandmarks || 2);
-      const curRead = getZoneReadCount(state.zoneId);
       const bossAlive = zDef.bossId && state.defeatedBosses.indexOf(zDef.bossId) === -1;
-      if (curRead >= reqLm && bossAlive) {
-        showToast('🔑 鑰匙已集滿！前往東側 Boss 門挑戰守關魔王！');
+      const sh = getBossShieldStatus();
+      if (bossAlive) {
+        if (!sh.shielded) checkAndAnnounceBossShieldBreak();
+        else if (sh.remainingLandmarks === 0 && sh.remainingMobs > 0) {
+          showToast('📖 本區資訊已全數讀完！尚餘 ' + sh.remainingMobs + ' 隻小怪待清除以解除魔王防護罩！');
+        }
       }
     }
     state.activeLandmark = null;
@@ -1421,16 +1491,9 @@
   function triggerQuizFreezeForMonster(monObj) {
     if (!monObj || monObj.defeated) return;
 
-    if (monObj.isBoss && !window.U3_TEST_MODE) {
-      const zDef = getZoneDef(state.zoneId);
-      const req = Number(zDef.requiredLandmarks || 2);
-      const cur = getZoneReadCount(state.zoneId);
-      if (cur < req) {
-        openDialog(monObj.def.name, [
-          '🔒 結界守護中！你必須先點擊閱讀本區至少 ' + req + ' 座課本知識地標（目前 ' + cur + ' / ' + req + '），才能揮劍破除「' + monObj.def.name + '」的防護！'
-        ]);
-        return;
-      }
+    if (monObj.isBoss && getBossShieldStatus().shielded) {
+      handleBlockedBossShield(monObj);
+      return;
     }
 
     // 殘血 <= 15 HP 直接物理補刀擊殺，不再跳題
@@ -1584,6 +1647,7 @@
         spawnFloatText(state.px, state.py - 0.85, '🪽 +10 ❤️', '#F472B6');
       }
       spawnFloatText(monObj.x, monObj.y - 0.9, '+' + expGain + ' EXP', '#38BDF8');
+      if (!monObj.isBoss) checkAndAnnounceBossShieldBreak();
       updateHud();
       saveProgress(!!monObj.isBoss);
       if (isZone5FinalKill) {
@@ -1789,6 +1853,10 @@
   /* ---------- 共用彈窗（裝備商店、知識圖鑑、傳送門、存檔碼、教師儀表板） ---------- */
   function openModal(type) {
     state.modalType = type;
+    if (type === 'teacher') {
+      state.teacherPinUnlocked = false;
+      state.teacherPinError = '';
+    }
     const bd = document.getElementById('modalBackdrop');
     if (bd) bd.classList.remove('hidden');
     renderModal();
@@ -1796,9 +1864,85 @@
 
   function closeModal() {
     state.modalType = null;
+    state.teacherPinUnlocked = false;
+    state.teacherPinError = '';
     const bd = document.getElementById('modalBackdrop');
     if (bd) bd.classList.add('hidden');
     blurActiveControl();
+  }
+
+  function getTeacherRowPin(st, teacherCc) {
+    if (!st) return '';
+    if (st.pinCode && /^\d{4}$/.test(st.pinCode)) return st.pinCode;
+    if (st._recoveredPin) return st._recoveredPin;
+    if (window.U3_SAVE && typeof window.U3_SAVE.resolveAccountPin === 'function') {
+      st._recoveredPin = window.U3_SAVE.resolveAccountPin(st, teacherCc) || '';
+      return st._recoveredPin;
+    }
+    return '';
+  }
+
+  function renderTeacherDashBody(students, teacherCc) {
+    const body = document.getElementById('teacherDashBody');
+    if (!body) return;
+    const list = Array.isArray(students) ? students : [];
+    if (!list.length) {
+      body.innerHTML = '<div style="padding:16px;">' + escapeHtml(teacherCc) + ' 班目前尚無學生存檔紀錄。</div>';
+      return;
+    }
+    const showPin = !!state.teacherPinUnlocked;
+    const rowsHtml = list.map(function (st) {
+      const p = st.progress || {};
+      const acc = p.totalAnswered > 0 ? Math.round((p.totalCorrect / p.totalAnswered) * 100) + '%' : '-';
+      const pinVal = showPin ? (getTeacherRowPin(st, teacherCc) || '未設定') : '';
+      return '<tr><td><strong>' + escapeHtml(st.displaySeat || st.seatNo) + '</strong></td>' +
+        (showPin ? '<td class="teacher-pin-cell"><code>' + escapeHtml(pinVal) + '</code></td>' : '') +
+        '<td>' + escapeHtml(getHeroDef(st.heroBuild.heroId).name) + '</td>' +
+        '<td>Lv.' + (p.level || 1) + '</td>' +
+        '<td>' + escapeHtml(getZoneDef(p.zone).name) + '</td>' +
+        '<td>' + Object.keys(p.readLandmarks || {}).length + '</td>' +
+        '<td>' + (p.defeatedBosses || []).length + ' / 5</td>' +
+        '<td>' + acc + '</td></tr>';
+    }).join('');
+    body.innerHTML = '<div class="teacher-table-wrap"><table class="teacher-table"><thead><tr><th>座號</th>' +
+      (showPin ? '<th>🔑 PIN 碼</th>' : '') +
+      '<th>主角</th><th>等級</th><th>目前分區</th><th>已讀地標</th><th>Boss通關</th><th>答對率</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+  }
+
+  function buildTeacherPinBarHtml() {
+    if (state.teacherPinUnlocked) {
+      return '<div class="teacher-pin-bar is-unlocked" id="teacherPinBar">' +
+        '<span class="teacher-pin-unlocked-badge">🔓 已解鎖查看學生 4 位數 PIN 碼</span>' +
+        '<button type="button" class="dq-btn" id="teacherHidePinBtn">🔒 隱藏密碼</button>' +
+      '</div>';
+    }
+    return '<div class="teacher-pin-bar" id="teacherPinBar">' +
+      '<label for="teacherAdminPinInput" style="font-weight:800;color:var(--dq-gold-bright);">🔐 教師管理密碼：</label>' +
+      '<input id="teacherAdminPinInput" class="dq-input" type="password" inputmode="numeric" maxlength="16" placeholder="請輸入管理密碼" autocomplete="off">' +
+      '<button type="button" class="dq-btn dq-btn-gold" id="teacherUnlockPinBtn">🔓 解鎖查看學生密碼</button>' +
+      (state.teacherPinError ? '<span class="teacher-pin-err" id="teacherPinErrMsg">' + escapeHtml(state.teacherPinError) + '</span>' : '') +
+    '</div>';
+  }
+
+  function handleTeacherPinUnlockAttempt() {
+    const inp = document.getElementById('teacherAdminPinInput');
+    const val = String(inp ? inp.value : '').trim();
+    if (val === TEACHER_ADMIN_PIN) {
+      state.teacherPinUnlocked = true;
+      state.teacherPinError = '';
+      const bar = document.getElementById('teacherPinBar');
+      if (bar) bar.outerHTML = buildTeacherPinBarHtml();
+      const tc = state.teacherClassCode || state.classCode || '607';
+      renderTeacherDashBody(window.__U3_LAST_STUDENTS || [], tc);
+      showToast('🔓 已解鎖查看學生 4 位數 PIN 碼');
+    } else {
+      state.teacherPinUnlocked = false;
+      state.teacherPinError = '管理密碼錯誤，請重新輸入';
+      const bar = document.getElementById('teacherPinBar');
+      if (bar) bar.outerHTML = buildTeacherPinBarHtml();
+      const retryInp = document.getElementById('teacherAdminPinInput');
+      if (retryInp) retryInp.focus();
+    }
   }
 
   function renderModal() {
@@ -1913,7 +2057,7 @@
         const unlocked = !!window.U3_TEST_MODE || idx === 0 || prevBoss || zid === state.zoneId;
         return '<div class="equip-card ' + (zid === state.zoneId ? 'is-equipped' : '') + '">' +
           '<div style="font-weight:800;color:var(--dq-gold-bright);">' + (idx + 1) + '. ' + escapeHtml(zDef.name) + '</div>' +
-          '<div style="font-size:0.8rem;">建議等級上限 Lv.' + (zDef.softCapLv || 10) + '｜已讀地標 ' + getZoneReadCount(zid) + '/' + (zDef.requiredLandmarks || 2) + '</div>' +
+          '<div style="font-size:0.8rem;">建議等級上限 Lv.' + (zDef.softCapLv || 10) + '｜已讀地標 ' + getZoneReadCount(zid) + '/' + buildZoneLandmarks(zid).length + '</div>' +
           '<button type="button" class="dq-btn ' + (unlocked ? 'dq-btn-primary' : '') + '" data-warp-zone="' + zid + '"' + (!unlocked ? ' disabled' : '') + '>' + (zid === state.zoneId ? '📍 目前所在區' : (unlocked ? '🚀 傳送至此區' : '🔒 需先擊敗前區 Boss')) + '</button>' +
         '</div>';
       }).join('');
@@ -1942,25 +2086,12 @@
           '<input id="teacherClassInput" class="dq-input" type="text" maxlength="8" value="' + escapeHtml(teacherCc) + '" placeholder="如 607、601">' +
           '<button type="button" class="dq-btn dq-btn-primary" id="teacherLoadClassBtn" style="min-height:38px;padding:6px 12px;">🔍 切換班級</button>' +
         '</div>' +
+        buildTeacherPinBarHtml() +
         '<div id="teacherDashBody" style="padding:12px;text-align:center;">⏳ 正在從 Firebase 載入 ' + escapeHtml(teacherCc) + ' 班進度…</div>';
 
       window.U3_SAVE.loadAllStudentsOnce(teacherCc).then(function (students) {
-        const body = document.getElementById('teacherDashBody');
-        if (!body) return;
         window.__U3_LAST_STUDENTS = students;
-        if (!students.length) { body.innerHTML = '<div style="padding:16px;">' + escapeHtml(teacherCc) + ' 班目前尚無學生存檔紀錄。</div>'; return; }
-        const rowsHtml = students.map(function (st) {
-          const p = st.progress || {};
-          const acc = p.totalAnswered > 0 ? Math.round((p.totalCorrect / p.totalAnswered) * 100) + '%' : '-';
-          return '<tr><td><strong>' + escapeHtml(st.displaySeat || st.seatNo) + '</strong></td>' +
-            '<td>' + escapeHtml(getHeroDef(st.heroBuild.heroId).name) + '</td>' +
-            '<td>Lv.' + (p.level || 1) + '</td>' +
-            '<td>' + escapeHtml(getZoneDef(p.zone).name) + '</td>' +
-            '<td>' + Object.keys(p.readLandmarks || {}).length + '</td>' +
-            '<td>' + (p.defeatedBosses || []).length + ' / 5</td>' +
-            '<td>' + acc + '</td></tr>';
-        }).join('');
-        body.innerHTML = '<div class="teacher-table-wrap"><table class="teacher-table"><thead><tr><th>座號</th><th>主角</th><th>等級</th><th>目前分區</th><th>已讀地標</th><th>Boss通關</th><th>答對率</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+        renderTeacherDashBody(students, teacherCc);
       });
     }
   }
@@ -2150,6 +2281,10 @@
 
   function hitMonsterByAttack(monObj, extraDmg) {
     if (!monObj || monObj.defeated) return;
+    if (monObj.isBoss && getBossShieldStatus().shielded) {
+      handleBlockedBossShield(monObj);
+      return;
+    }
     if (monObj.noQuiz) {
       const dmg = getBaseAtk() + Number(extraDmg || 0);
       applyDamageAndKnockbackToMonster(monObj, dmg, false, '⚔️');
@@ -2554,6 +2689,11 @@
         return !m.defeated && Math.hypot(m.x - pr.x, m.y - pr.y) <= getMonsterProjRadius(m);
       });
       if (hitMon) {
+        if (hitMon.isBoss && getBossShieldStatus().shielded) {
+          state.projectiles.splice(pi, 1);
+          handleBlockedBossShield(hitMon);
+          continue;
+        }
         if (pr.kind === 'ice') {
           hitMon.slowUntil = performance.now() + 3000;
           if (!hitMon.noQuiz) hitMon.iceSlowPending = true;
@@ -3061,7 +3201,8 @@
       }
     });
 
-    // 7. 巡邏怪物與 Boss（免答題怪無光環、縮小尺寸＋⚔️；答題怪保留試煉光環＋❓）
+    // 7. 巡邏怪物與 Boss（免答題怪無光環、縮小尺寸＋⚔️；答題怪保留試煉光環＋❓；Boss 防護罩特效）
+    const bossShieldState = getBossShieldStatus();
     state.zoneMonsters.forEach(function (m) {
       if (m.defeated) return;
       const mx = Math.round((m.x - camX) * DRAW_TILE);
@@ -3198,6 +3339,55 @@
         ctx.fillRect(barX, barY, barW, 6);
         ctx.fillStyle = m.noQuiz ? '#22C55E' : '#EF4444';
         ctx.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * (m.hp / m.maxHp)), 4);
+      }
+      if (m.isBoss && bossShieldState.shielded) {
+        const cx = mx + DRAW_TILE / 2;
+        const cy = my + DRAW_TILE / 2;
+        const shRad = isFinalDragon ? DRAW_TILE * 1.15 : DRAW_TILE * 0.72;
+        const shFlash = nowMs < (m.shieldFlashUntil || 0);
+        const shPulse = 0.72 + 0.28 * Math.sin(nowMs * 0.008);
+        ctx.save();
+        ctx.fillStyle = shFlash ? 'rgba(250, 204, 21, 0.28)' : ('rgba(56, 189, 248, ' + (0.14 + 0.08 * shPulse) + ')');
+        ctx.beginPath();
+        ctx.arc(cx, cy, shRad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = shFlash ? '#FEF08A' : ('rgba(56, 189, 248, ' + (0.72 + 0.25 * shPulse) + ')');
+        ctx.lineWidth = shFlash ? 4.5 : 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, shRad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.68)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        const hexRot = nowMs * 0.0009;
+        for (let hi = 0; hi < 6; hi += 1) {
+          const ha = hexRot + (hi * Math.PI) / 3;
+          const hx = cx + Math.cos(ha) * (shRad * 0.86);
+          const hy = cy + Math.sin(ha) * (shRad * 0.86);
+          if (hi === 0) ctx.moveTo(hx, hy);
+          else ctx.lineTo(hx, hy);
+        }
+        ctx.closePath();
+        ctx.stroke();
+
+        const labelText = '🛡️ 剩 ' + bossShieldState.remainingMobs + '怪·' + bossShieldState.remainingLandmarks + '訊';
+        ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
+        const pillW = Math.ceil(ctx.measureText(labelText).width) + 16;
+        const pillH = 22;
+        const pillX = Math.max(8, Math.min(CANVAS_W - pillW - 8, Math.round(cx - pillW / 2)));
+        const pillY = Math.max(8, Math.round(oy - (m.hp < m.maxHp ? 36 : 26)));
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FEF08A';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labelText, pillX + pillW / 2, pillY + pillH / 2);
+        ctx.restore();
       }
     });
 
@@ -3855,6 +4045,7 @@
 
   function enterGameWithCurrentState() {
     state.started = true;
+    state.bossShieldUnlockedZone = {};
     state.drops = [];
     state.projectiles = [];
     clearEnemyAttacks();
@@ -4095,14 +4286,16 @@
           return;
         }
 
-        const acc = res.record || window.U3_SAVE.createEmptyAccount(seat, pinHash, classCode);
+        const acc = res.record || window.U3_SAVE.createEmptyAccount(seat, pinHash, classCode, pin);
         if (!acc.pinHash) acc.pinHash = pinHash;
+        if (/^\d{4}$/.test(pin) && !acc.pinCode) acc.pinCode = pin;
         acc.classCode = classCode;
         state.accountRecord = acc;
         state.classCode = classCode;
         state.teacherClassCode = classCode;
         state.seatNo = seat;
         state.pinHash = acc.pinHash;
+        state.pinCode = acc.pinCode || pin || '';
         state.pendingResetAction = null;
         window.U3_SAVE.saveNowLocal(acc);
 
@@ -4152,6 +4345,7 @@
       state.accountRecord = null;
       state.seatNo = '';
       state.pinHash = '';
+      state.pinCode = '';
       state.pendingResetAction = null;
       const pinEl = document.getElementById('playerPinInput');
       if (pinEl) pinEl.value = '';
@@ -4431,9 +4625,19 @@
         const nextCc = window.U3_SAVE ? window.U3_SAVE.resolveClassCode(inp ? inp.value : '607') : '607';
         state.teacherClassCode = nextCc;
         renderModal();
+      } else if (id === 'teacherUnlockPinBtn') {
+        handleTeacherPinUnlockAttempt();
+      } else if (id === 'teacherHidePinBtn') {
+        state.teacherPinUnlocked = false;
+        state.teacherPinError = '';
+        const bar = document.getElementById('teacherPinBar');
+        if (bar) bar.outerHTML = buildTeacherPinBarHtml();
+        const tc = state.teacherClassCode || state.classCode || '607';
+        renderTeacherDashBody(window.__U3_LAST_STUDENTS || [], tc);
+        showToast('🔒 已隱藏學生 PIN 碼');
       } else if (id === 'exportCsvBtn') {
         const tc = state.teacherClassCode || state.classCode || '607';
-        const csv = window.U3_SAVE.exportClassCsv(window.__U3_LAST_STUDENTS || [], tc);
+        const csv = window.U3_SAVE.exportClassCsv(window.__U3_LAST_STUDENTS || [], tc, !!state.teacherPinUnlocked);
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -4488,6 +4692,15 @@
       if (ev.target && ev.target.closest('.dialog-controls')) return;
       advanceDialog();
     });
+    const modalContentEl = document.getElementById('modalContent');
+    if (modalContentEl) {
+      modalContentEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && ev.target && ev.target.id === 'teacherAdminPinInput') {
+          ev.preventDefault();
+          handleTeacherPinUnlockAttempt();
+        }
+      });
+    }
   }
 
   function ensureTestSandboxStarted() {
@@ -4503,6 +4716,7 @@
     state.teacherClassCode = '607';
     state.seatNo = '99';
     state.pinHash = '';
+    state.pinCode = '';
     state.activeSlotId = '1';
     if (window.U3_SAVE) {
       state.accountRecord = window.U3_SAVE.createEmptyAccount('99', '', 'TEST');
@@ -4577,6 +4791,14 @@
 
   window.U3_GET_HERO_ID = function () {
     return state.heroBuild && state.heroBuild.heroId;
+  };
+
+  window.U3_GET_HERO_POS = function () {
+    return { x: state.px, y: state.py, zoneId: state.zoneId, dir: state.dir };
+  };
+
+  window.U3_GET_BOSS_SHIELD = function () {
+    return getBossShieldStatus();
   };
 
   window.U3_GET_MONSTER_METRICS = function () {
