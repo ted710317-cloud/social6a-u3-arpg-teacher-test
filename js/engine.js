@@ -356,6 +356,14 @@
     return added;
   }
 
+  function grantEarthGodStaffReward() {
+    if (state.inventory.indexOf('eq_wpn_earth_god_staff') === -1) {
+      state.inventory.push('eq_wpn_earth_god_staff');
+      return true;
+    }
+    return false;
+  }
+
   const EQUIP_SLOTS = ['head', 'weapon', 'offhand', 'cape', 'aura'];
   const HERO_IDS = ['zhen', 'boy', 'girl'];
 
@@ -903,6 +911,7 @@
     state.totalAnswered = Number(p.totalAnswered || 0);
     state.totalCorrect = Number(p.totalCorrect || 0);
     if (state.defeatedBosses.indexOf('boss_tech_dragon') !== -1) grantDragonSetRewards();
+    if (state.defeatedBosses.indexOf('boss_dark_tudigong') !== -1) grantEarthGodStaffReward();
   }
 
   function saveProgress(forceCloud) {
@@ -1718,12 +1727,15 @@
         state.defeatedBosses.push(monObj.def.id);
         if (state.zoneId === 'zone_5_future' || monObj.def.id === 'boss_tech_dragon') {
           showToast('👑 擊敗最終魔王「' + monObj.def.name + '」！獲得限定【黑龍套裝】，第四單元傳送門開啟！');
+        } else if (monObj.def.id === 'boss_dark_tudigong') {
+          showToast('👑 擊敗「' + monObj.def.name + '」！獲得限定 T4 武器【土地神杖】！揮動可發出四周 1 格金翠神光波！');
         } else {
           showToast('👑 擊敗「' + monObj.def.name + '」！通往下一區傳送門已開啟！');
         }
       }
       const isZone5FinalKill = monObj.isBoss && (state.zoneId === 'zone_5_future' || monObj.def.id === 'boss_tech_dragon');
       if (isZone5FinalKill) grantDragonSetRewards();
+      if (monObj.isBoss && monObj.def.id === 'boss_dark_tudigong') grantEarthGodStaffReward();
 
       // 在地圖噴出金幣與愛心掉落物（硬派版：一般怪/免答題怪僅 15% 掉半心，Boss 掉滿心）
       spawnDrop(monObj.x, monObj.y, 'coin', coinGain);
@@ -2652,6 +2664,26 @@
                 bornMs: nowMs,
                 until: nowMs + 280
               });
+            } else if (bossId === 'boss_dark_tudigong') {
+              const baseAng = Math.atan2(state.py - m.y, state.px - m.x);
+              [-12, 12].forEach(function (deg) {
+                const ang = baseAng + (deg * Math.PI) / 180;
+                state.enemyProjectiles.push({
+                  kind: 'dark_talisman',
+                  ownerName: m.def.name,
+                  isBoss: true,
+                  dmg: 22,
+                  passesWall: true,
+                  hitbox: 0.44,
+                  x: m.x + Math.cos(ang) * 0.55,
+                  y: m.y + Math.sin(ang) * 0.55,
+                  vx: Math.cos(ang) * 7.0,
+                  vy: Math.sin(ang) * 7.0,
+                  angle: ang,
+                  distLeft: 26,
+                  bornMs: nowMs
+                });
+              });
             }
             m.aimType = null;
           }
@@ -2974,8 +3006,9 @@
     const isDragonSword = hasEquippedSkill('range_dragon_flame') || wId === 'eq_wpn_black_dragon_sword';
     const isBambooBrush = hasEquippedSkill('range_ink') || wId === 'eq_wpn_bamboo_brush';
     const isWindStaff = hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff';
+    const isEarthStaff = hasEquippedSkill('aoe_earth_pulse') || wId === 'eq_wpn_earth_god_staff';
     const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
-    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff') ? wId : 'starter');
+    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff') ? wId : 'starter');
     const colorMap = {
       eq_wpn_ai_saber: '#38BDF8',
       eq_wpn_wave_blade: '#10B981',
@@ -2988,11 +3021,12 @@
       eq_wpn_black_dragon_sword: '#EF4444',
       eq_wpn_bamboo_brush: '#1E293B',
       eq_wpn_wind_tornado_staff: '#38BDF8',
+      eq_wpn_earth_god_staff: '#EAB308',
       starter: '#FACC15'
     };
     const color = colorMap[weaponKey] || '#FACC15';
-    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : (isWindStaff ? '#34D399' : '#FFFFFF'));
-    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, bornMs: now, until: now + 250 };
+    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF'));
+    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, bornMs: now, until: now + (isEarthStaff ? 420 : 250) };
 
     // 1. 砍草叢／科技木箱（不跳題，掉金幣/愛心/考前速記小紙條）
     const slashX = state.px + dirVec.dx * 0.95;
@@ -3003,15 +3037,45 @@
       }
     });
 
+    // 1.5 土地神杖：四周 1 格（<=1.35）360° 金翠神光波，震擊身旁小怪與草叢木箱
+    if (isEarthStaff) {
+      state.zoneProps.forEach(function (p) {
+        if (!p.cut && Math.hypot(p.x - state.px, p.y - state.py) <= 1.35) {
+          cutPropBySlash(p, now);
+        }
+      });
+      let aoeHitQuiz = null;
+      let bestQuizDist = Infinity;
+      state.zoneMonsters.forEach(function (m) {
+        if (m.defeated) return;
+        const d = Math.hypot(m.x - state.px, m.y - state.py);
+        const reach = 1.35 + (m.isBoss ? 0.35 : 0);
+        if (d <= reach) {
+          if (m.noQuiz) {
+            hitMonsterByAttack(m, 0);
+          } else if (d < bestQuizDist) {
+            bestQuizDist = d;
+            aoeHitQuiz = m;
+          }
+        }
+      });
+      if (aoeHitQuiz && !state.battle) {
+        hitMonsterByAttack(aoeHitQuiz, 0);
+        if (state.battle) return;
+      }
+    }
+
     // 2. 近戰砍中巡邏怪物／Boss（免答題怪直接揮砍扣血＋擊退；答題怪觸發 QUIZ_FREEZE）
-    const hitMon = state.zoneMonsters.find(function (m) {
-      if (m.defeated) return false;
-      return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
-    });
-    if (hitMon) {
-      hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
-      if (state.battle) return;
-      if (!hitMon.noQuiz) return;
+    if (!isEarthStaff) {
+      const hitMon = state.zoneMonsters.find(function (m) {
+        if (m.defeated) return false;
+        return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
+      });
+      if (hitMon) {
+        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
+        if (state.battle) return;
+        if (!hitMon.noQuiz) return;
+      }
     }
 
     // 3. 若裝備遠距武器（蒼藍旋風魔導杖 3 龍捲風／黑龍炎魔劍／獵鷹神弓／火焰魔杖／冰晶魔杖／波紋聖劍／星願魔法杖／文墨竹筆），發射對應投射物！
@@ -3451,7 +3515,8 @@
           boss_biotech_golem: { icon: '☣️!', color: '#C084FC' },
           boss_clickfarm_hydra: { icon: '🔥!', color: '#FB923C' },
           boss_ai_core: { icon: '🎯!', color: '#EF4444' },
-          boss_tech_dragon: { icon: '🔥!', color: '#EF4444' }
+          boss_tech_dragon: { icon: '🔥!', color: '#EF4444' },
+          boss_dark_tudigong: { icon: '🧿!', color: '#A855F7' }
         };
         const wMeta = (m.isBoss && warnMap[m.aimType || (m.def && m.def.id)]) || { icon: '🏹!', color: '#FB923C' };
         ctx.fillStyle = wMeta.color;
@@ -3606,6 +3671,32 @@
         }
         ctx.restore();
       }
+    }
+
+    // 9.5 土地神杖 360° 四周 1 格金翠神光波（雙層擴散環）
+    if (state.slashAnim && state.slashAnim.isEarthPulse && nowMs < state.slashAnim.until) {
+      const sa2 = state.slashAnim;
+      const prog = Math.min(1, Math.max(0, (nowMs - sa2.bornMs) / (sa2.until - sa2.bornMs)));
+      const cx2 = Math.round((state.px - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const cy2 = Math.round((state.py - camY) * DRAW_TILE + DRAW_TILE / 2);
+      ctx.save();
+      ctx.globalAlpha = (1 - prog) * 0.28;
+      ctx.fillStyle = '#34D399';
+      ctx.beginPath();
+      ctx.arc(cx2, cy2, DRAW_TILE * 1.35 * prog + 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1 - prog;
+      ctx.strokeStyle = '#EAB308';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(cx2, cy2, DRAW_TILE * 1.35 * prog + 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#34D399';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx2, cy2, DRAW_TILE * 1.0 * prog + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 10. 遠距光波／星光／弓箭／火球／冰晶彈渲染
@@ -3884,6 +3975,20 @@
         ctx.fillStyle = '#FEF08A';
         ctx.beginPath();
         ctx.arc(5, 0, 5.5 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (epr.kind === 'dark_talisman') {
+        const pulse = 1 + Math.sin((nowMs - epr.bornMs) * 0.038) * 0.16;
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.48)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 22 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7E22CE';
+        ctx.beginPath();
+        ctx.arc(0, 0, 14 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5 * pulse, 0, Math.PI * 2);
         ctx.fill();
       } else {
         ctx.rotate(epr.angle + Math.PI / 2);
@@ -4653,6 +4758,11 @@
         target.classList.add('hidden');
       } else if (id === 'startAdventureBtn') closeWorldIntro();
       else if (id === 'stayUnit3Btn') closeUnit4PortalOverlay();
+      else if (id === 'enterUnit4CustomsBtn') {
+        closeUnit4PortalOverlay();
+        enterZone('zone_4_1_customs', 'next');
+        showToast('🏯 歡迎進入第四單元 4-1「風俗與信仰」！');
+      }
       else if (id === 'equipDragonSetBtn') {
         equipDragonSet();
         closeUnit4PortalOverlay();
@@ -4692,6 +4802,11 @@
           updateHud();
           saveProgress(false);
           openUnit4PortalOverlay();
+        } else if (state.zoneId === 'zone_4_1_customs') {
+          grantEarthGodStaffReward();
+          updateHud();
+          saveProgress(false);
+          showToast('🪄 已取得限定 T4 武器【土地神杖】！');
         } else {
           showToast('✅ 本區魔王已擊敗！');
         }
