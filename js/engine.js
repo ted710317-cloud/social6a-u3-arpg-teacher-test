@@ -17,6 +17,17 @@
   const FAST_BASE_MS = 12500;
   const UNIT4_PORTAL_POS = { x: 22, y: 4 };
   const DRAGON_SET_IDS = ['eq_head_dragon_helm', 'eq_cape_dragon_armor', 'eq_wpn_black_dragon_sword'];
+  const BOSS_EXCLUSIVE_MAP = {
+    eq_head_dragon_helm: 'boss_tech_dragon',
+    eq_cape_dragon_armor: 'boss_tech_dragon',
+    eq_wpn_black_dragon_sword: 'boss_tech_dragon',
+    eq_wpn_earth_god_staff: 'boss_dark_tudigong'
+  };
+  function getBossForExclusiveEquip(eqId) { return BOSS_EXCLUSIVE_MAP[eqId] || null; }
+  function bossNeedsDropRecovery(bossId) {
+    if (!Array.isArray(state.lostBossDrops) || !state.lostBossDrops.length) return false;
+    return state.lostBossDrops.some(function (eqId) { return BOSS_EXCLUSIVE_MAP[eqId] === bossId; });
+  }
   const TEACHER_ADMIN_PIN = '03170317';
 
   function isFinalDragonMonster(m) {
@@ -197,6 +208,8 @@
     inventory: [],
     defeatedBosses: [],
     openedChests: [],
+    droppedEquip: null,
+    lostBossDrops: [],
     readLandmarks: {},
     questionStats: {},
     slowReadMode: false,
@@ -348,9 +361,19 @@
     return PLAYER_SPEED * mul;
   }
 
-  function grantDragonSetRewards() {
+  function isEquipProtectedFromAutoGrant(eqId) {
+    if (state.droppedEquip && state.droppedEquip.eqId === eqId) return true;
+    return Array.isArray(state.lostBossDrops) && state.lostBossDrops.indexOf(eqId) !== -1;
+  }
+
+  function grantDragonSetRewards(forceRestore) {
     const added = [];
     DRAGON_SET_IDS.forEach(function (eqId) {
+      if (forceRestore && Array.isArray(state.lostBossDrops)) {
+        const idx = state.lostBossDrops.indexOf(eqId);
+        if (idx !== -1) state.lostBossDrops.splice(idx, 1);
+      }
+      if (!forceRestore && isEquipProtectedFromAutoGrant(eqId)) return;
       if (state.inventory.indexOf(eqId) === -1) {
         state.inventory.push(eqId);
         added.push(eqId);
@@ -359,9 +382,15 @@
     return added;
   }
 
-  function grantEarthGodStaffReward() {
-    if (state.inventory.indexOf('eq_wpn_earth_god_staff') === -1) {
-      state.inventory.push('eq_wpn_earth_god_staff');
+  function grantEarthGodStaffReward(forceRestore) {
+    const eqId = 'eq_wpn_earth_god_staff';
+    if (forceRestore && Array.isArray(state.lostBossDrops)) {
+      const idx = state.lostBossDrops.indexOf(eqId);
+      if (idx !== -1) state.lostBossDrops.splice(idx, 1);
+    }
+    if (!forceRestore && isEquipProtectedFromAutoGrant(eqId)) return false;
+    if (state.inventory.indexOf(eqId) === -1) {
+      state.inventory.push(eqId);
       return true;
     }
     return false;
@@ -841,6 +870,8 @@
         inventory: state.inventory.slice(),
         defeatedBosses: state.defeatedBosses.slice(),
         openedChests: state.openedChests.slice(),
+        droppedEquip: state.droppedEquip ? Object.assign({}, state.droppedEquip) : null,
+        lostBossDrops: Array.isArray(state.lostBossDrops) ? state.lostBossDrops.slice() : [],
         readLandmarks: Object.assign({}, state.readLandmarks),
         questionStats: Object.assign({}, state.questionStats),
         slowReadMode: !!state.slowReadMode,
@@ -908,13 +939,15 @@
     state.inventory = Array.isArray(p.inventory) ? p.inventory.slice() : [];
     state.defeatedBosses = Array.isArray(p.defeatedBosses) ? p.defeatedBosses.slice() : [];
     state.openedChests = Array.isArray(p.openedChests) ? p.openedChests.slice() : [];
+    state.droppedEquip = (p.droppedEquip && typeof p.droppedEquip === 'object' && p.droppedEquip.eqId) ? Object.assign({}, p.droppedEquip) : null;
+    state.lostBossDrops = Array.isArray(p.lostBossDrops) ? p.lostBossDrops.slice() : [];
     state.readLandmarks = Object.assign({}, p.readLandmarks || {});
     state.questionStats = Object.assign({}, p.questionStats || {});
     state.slowReadMode = !!p.slowReadMode;
     state.totalAnswered = Number(p.totalAnswered || 0);
     state.totalCorrect = Number(p.totalCorrect || 0);
-    if (state.defeatedBosses.indexOf('boss_tech_dragon') !== -1) grantDragonSetRewards();
-    if (state.defeatedBosses.indexOf('boss_dark_tudigong') !== -1) grantEarthGodStaffReward();
+    if (state.defeatedBosses.indexOf('boss_tech_dragon') !== -1) grantDragonSetRewards(false);
+    if (state.defeatedBosses.indexOf('boss_dark_tudigong') !== -1) grantEarthGodStaffReward(false);
   }
 
   function saveProgress(forceCloud) {
@@ -1010,7 +1043,7 @@
           isBoss: true,
           noQuiz: false,
           isRanged: false,
-          defeated: alreadyDefeated,
+          defeated: alreadyDefeated && !bossNeedsDropRecovery(boss.id),
           isWanted: false,
           patrolRadius: boss.id === 'boss_tech_dragon' ? 0.55 : 0.9,
           patrolAngle: idx * 1.3,
@@ -1740,8 +1773,8 @@
         }
       }
       const isZone5FinalKill = monObj.isBoss && (state.zoneId === 'zone_5_future' || monObj.def.id === 'boss_tech_dragon');
-      if (isZone5FinalKill) grantDragonSetRewards();
-      if (monObj.isBoss && monObj.def.id === 'boss_dark_tudigong') grantEarthGodStaffReward();
+      if (isZone5FinalKill) grantDragonSetRewards(true);
+      if (monObj.isBoss && monObj.def.id === 'boss_dark_tudigong') grantEarthGodStaffReward(true);
 
       // 在地圖噴出金幣與愛心掉落物（硬派版：一般怪/免答題怪僅 15% 掉半心，Boss 掉滿心）
       spawnDrop(monObj.x, monObj.y, 'coin', coinGain);
@@ -1838,6 +1871,7 @@
       const hintRef = lmRef ? '（💡 可點擊「' + lmRef.title + '」複習）' : '';
 
       b.phase = state.hp <= 0 ? 'defeat' : 'feedback';
+      if (b.phase === 'defeat') b.defeatPenalty = buildDefeatPenaltyPreview();
       b.continueUnlockAt = Date.now() + 1500;
       b.feedback = {
         monDmg: monDmg,
@@ -1849,6 +1883,29 @@
       saveProgress(false);
       renderBattleOverlay();
     }
+  }
+
+  function buildDefeatPenaltyPreview() {
+    const coinCost = state.coins <= 0 ? 0 : Math.min(state.coins, Math.max(15, Math.min(100, Math.round(state.coins * 0.2))));
+    const equippedIds = EQUIP_SLOTS.map(function (s) { return state.equipped && state.equipped[s]; }).filter(function (id) { return !!id && state.inventory.indexOf(id) !== -1; });
+    const pool = equippedIds.length ? equippedIds : state.inventory.filter(Boolean);
+    let dropItem = null;
+    if (pool.length) {
+      const pickId = pool[Math.floor(Math.random() * pool.length)];
+      const def = getEquipDef(pickId);
+      if (def) dropItem = { id: def.id, name: def.name, slot: def.slot, isBossExclusive: !!getBossForExclusiveEquip(def.id) };
+    }
+    const lostPrevious = state.droppedEquip ? {
+      eqId: state.droppedEquip.eqId,
+      name: state.droppedEquip.name,
+      isBossExclusive: !!getBossForExclusiveEquip(state.droppedEquip.eqId)
+    } : null;
+    return {
+      coinCost: coinCost,
+      dropItem: dropItem,
+      lostPrevious: lostPrevious,
+      deathPos: { zoneId: state.zoneId, x: state.px, y: state.py }
+    };
   }
 
   function renderBattleOverlay() {
@@ -1929,10 +1986,21 @@
         }, Math.max(50, b.continueUnlockAt - Date.now()));
       }
     } else if (b.phase === 'defeat') {
-      bodyHtml = '<div class="battle-quiz-panel dq-window">' +
-        '<div style="font-weight:800;font-size:1.08rem;color:var(--dq-danger);">💫 愛心歸零…暫時退回分區起點休息！</div>' +
-        '<div>金幣、等級、裝備與已讀知識地標皆完整保留，先點擊發電廠或草叢愛心補給後再戰！</div>' +
-        '<div style="display:flex;justify-content:flex-end;"><button type="button" class="dq-btn dq-btn-primary" id="battleDefeatReviveBtn">🏥 滿心復活回起點</button></div>' +
+      const pen = b.defeatPenalty || buildDefeatPenaltyPreview();
+      b.defeatPenalty = pen;
+      const dropLine = pen.dropItem
+        ? '<div style="padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.5);">🎒 <strong>噴落裝備：</strong>【' + escapeHtml(pen.dropItem.name) + '】將掉落在陣亡地點，復活後走回原處即可撿回！（撿回前再次陣亡將永久遺失）</div>'
+        : '<div style="opacity:0.9;">🎒 身上目前無可掉落裝備，僅扣除醫療復活費。</div>';
+      const lostPrevLine = pen.lostPrevious
+        ? '<div style="padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.18);border:1.5px solid #F87171;color:#FECACA;">⚠️ <strong>注意：</strong>地上尚有未撿回的【' + escapeHtml(pen.lostPrevious.name) + '】，本次復活後將<strong>永久遺失</strong>' + (pen.lostPrevious.isBossExclusive ? '（可重打該區魔王重新獲得）' : '（需重新於商店購買）') + '！</div>'
+        : '';
+      const btnLabel = pen.coinCost > 0 ? ('🏥 支付 ' + pen.coinCost + ' 🪙 滿心復活') : '🏥 免費保底滿心復活';
+      bodyHtml = '<div class="battle-quiz-panel dq-window" style="display:flex;flex-direction:column;gap:8px;">' +
+        '<div style="font-weight:800;font-size:1.08rem;color:var(--dq-danger);">💫 愛心歸零…暫時退回分區起點重整旗鼓！</div>' +
+        '<div>💰 <strong>醫療復活費：</strong>' + (pen.coinCost > 0 ? ('-' + pen.coinCost + ' 🪙（現有金幣 20%，最低 15、上限 100）') : '0 🪙（目前無金幣，保底免費復活）') + '</div>' +
+        dropLine +
+        lostPrevLine +
+        '<div style="display:flex;justify-content:flex-end;"><button type="button" class="dq-btn dq-btn-primary" id="battleDefeatReviveBtn">' + btnLabel + '</button></div>' +
       '</div>';
     }
 
@@ -2372,7 +2440,7 @@
     }
     updateHud();
     if (state.hp <= 0) {
-      state.battle = { monObj: { def: { name: ownerName || '敵方攻擊', isBoss: !!isBoss }, hp: 0, maxHp: 65, isBoss: !!isBoss }, phase: 'defeat' };
+      state.battle = { monObj: { def: { name: ownerName || '敵方攻擊', isBoss: !!isBoss }, hp: 0, maxHp: 65, isBoss: !!isBoss }, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
       renderBattleOverlay();
     }
     return true;
@@ -2757,7 +2825,7 @@
         if (isPosFreeForHero(pushX, pushY)) { state.px = pushX; state.py = pushY; }
         updateHud();
         if (state.hp <= 0) {
-          state.battle = { monObj: m, phase: 'defeat' };
+          state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
           renderBattleOverlay();
         }
       }
@@ -2783,6 +2851,28 @@
         }
         state.drops.splice(i, 1);
         updateHud();
+      }
+    }
+
+    // 4.5 撿回陣亡噴落的裝備
+    if (state.droppedEquip && state.droppedEquip.zoneId === state.zoneId) {
+      if (Math.hypot(state.droppedEquip.x - state.px, state.droppedEquip.y - state.py) <= 0.85) {
+        const rec = state.droppedEquip;
+        state.droppedEquip = null;
+        if (state.inventory.indexOf(rec.eqId) === -1) state.inventory.push(rec.eqId);
+        if (Array.isArray(state.lostBossDrops)) {
+          const lIdx = state.lostBossDrops.indexOf(rec.eqId);
+          if (lIdx !== -1) state.lostBossDrops.splice(lIdx, 1);
+        }
+        if (rec.slot && !state.equipped[rec.slot]) {
+          state.equipped[rec.slot] = rec.eqId;
+          composeHeroSprites();
+        }
+        AudioEngine.playVictory();
+        spawnFloatText(state.px, state.py - 0.9, '🎒 撿回 ' + rec.name + '！', '#4ADE80');
+        showToast('🎉 成功撿回遺失裝備【' + rec.name + '】！');
+        updateHud();
+        saveProgress(true);
       }
     }
 
@@ -3472,6 +3562,105 @@
         ctx.fill();
       }
     });
+
+    // 6.5 陣亡噴落裝備光柱、邊緣方向指引與跨區提醒
+    if (state.droppedEquip) {
+      const de = state.droppedEquip;
+      if (de.zoneId === state.zoneId) {
+        const bx = (de.x - camX) * DRAW_TILE + DRAW_TILE / 2;
+        const by = (de.y - camY) * DRAW_TILE + DRAW_TILE / 2;
+        const pulse = 0.72 + Math.sin(nowMs * 0.008) * 0.25;
+        const bobY = Math.sin(nowMs * 0.006) * 4;
+        ctx.save();
+        const beamGrad = ctx.createLinearGradient(bx, by - 72, bx, by + 18);
+        beamGrad.addColorStop(0, 'rgba(250, 204, 21, 0)');
+        beamGrad.addColorStop(0.55, 'rgba(250, 204, 21, ' + (0.34 * pulse).toFixed(2) + ')');
+        beamGrad.addColorStop(1, 'rgba(245, 158, 11, ' + (0.62 * pulse).toFixed(2) + ')');
+        ctx.fillStyle = beamGrad;
+        ctx.fillRect(bx - 16, by - 72, 32, 90);
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(bx, by + 16, 22 + pulse * 4, 9, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.strokeStyle = '#F59E0B';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(bx, by - 4 + bobY, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        const eqIconSrc = art.EQUIP_ICONS && art.EQUIP_ICONS[de.eqId];
+        const eqIconImg = getLoadedImg(eqIconSrc);
+        if (eqIconImg) {
+          ctx.drawImage(eqIconImg, bx - 16, by - 20 + bobY, 32, 32);
+        } else {
+          ctx.font = 'bold 20px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('🎒', bx, by - 4 + bobY);
+        }
+
+        const tagTxt = '🎒 撿回：' + de.name;
+        ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
+        const tw = Math.ceil(ctx.measureText(tagTxt).width) + 16;
+        const tx = Math.max(8, Math.min(CANVAS_W - tw - 8, Math.round(bx - tw / 2)));
+        const ty = Math.max(8, Math.round(by - 44 + bobY));
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(tx, ty, tw, 22, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FEF08A';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tagTxt, tx + tw / 2, ty + 11);
+        ctx.restore();
+
+        if (bx < 24 || bx > CANVAS_W - 24 || by < 24 || by > CANVAS_H - 24) {
+          const ex = Math.max(66, Math.min(CANVAS_W - 66, bx));
+          const ey = Math.max(26, Math.min(CANVAS_H - 26, by));
+          const ang = Math.atan2(by - CANVAS_H / 2, bx - CANVAS_W / 2);
+          ctx.save();
+          ctx.fillStyle = 'rgba(180, 83, 9, 0.94)';
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(ex - 58, ey - 14, 116, 28, 14);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const arrow = Math.abs(Math.cos(ang)) > Math.abs(Math.sin(ang)) ? (Math.cos(ang) > 0 ? '➔' : '⬅') : (Math.sin(ang) > 0 ? '⬇' : '⬆');
+          ctx.fillText('🎒 遺失裝備 ' + arrow, ex, ey);
+          ctx.restore();
+        }
+      } else {
+        const zName = (getZoneDef(de.zoneId) && getZoneDef(de.zoneId).name) || de.zoneId;
+        const msg = '🎒 遺失裝備【' + de.name + '】掉落在「' + zName + '」，再死一次將遺失！';
+        ctx.save();
+        ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
+        const mw = Math.ceil(ctx.measureText(msg).width) + 20;
+        ctx.fillStyle = 'rgba(153, 27, 27, 0.92)';
+        ctx.strokeStyle = '#FCA5A5';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(Math.round((CANVAS_W - mw) / 2), 10, mw, 24, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FEF2F2';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(msg, CANVAS_W / 2, 22);
+        ctx.restore();
+      }
+    }
 
     // 7. 巡邏怪物與 Boss（免答題怪無光環、縮小尺寸＋⚔️；答題怪保留試煉光環＋❓；Boss 防護罩特效）
     const bossShieldState = getBossShieldStatus();
@@ -5012,7 +5201,7 @@
       state.zoneId = 'zone_1_energy'; state.px = 2; state.py = 4;
       state.heroEquipped = createDefaultHeroEquipped();
       syncActiveHeroEquippedRef();
-      state.inventory = []; state.defeatedBosses = []; state.openedChests = []; state.readLandmarks = {}; state.questionStats = {};
+      state.inventory = []; state.defeatedBosses = []; state.openedChests = []; state.droppedEquip = null; state.lostBossDrops = []; state.readLandmarks = {}; state.questionStats = {};
       state.slowReadMode = false; state.totalAnswered = 0; state.totalCorrect = 0; state.correctStreak = 0; state.recentQIds = [];
       window.U3_SAVE.markLoadReady();
       enterGameWithCurrentState();
@@ -5187,14 +5376,55 @@
         state.battle = null;
         renderBattleOverlay();
       } else if (id === 'battleDefeatReviveBtn') {
-        state.battle = null;
+        const pen = (state.battle && state.battle.defeatPenalty) || buildDefeatPenaltyPreview();
+        state.coins = Math.max(0, state.coins - Number(pen.coinCost || 0));
+        if (state.droppedEquip) {
+          const oldDrop = state.droppedEquip;
+          const bossForOld = getBossForExclusiveEquip(oldDrop.eqId);
+          if (bossForOld && Array.isArray(state.lostBossDrops) && state.lostBossDrops.indexOf(oldDrop.eqId) === -1) {
+            state.lostBossDrops.push(oldDrop.eqId);
+          }
+          state.droppedEquip = null;
+          showToast('💥 未撿回的【' + oldDrop.name + '】已永久遺失！' + (bossForOld ? '（可重打該區魔王重新取得）' : ''));
+        }
         const zMap = window.U3_MAPS.getZoneMap(state.zoneId);
+        if (pen.dropItem) {
+          const dropId = pen.dropItem.id;
+          const invIdx = state.inventory.indexOf(dropId);
+          if (invIdx !== -1) state.inventory.splice(invIdx, 1);
+          HERO_IDS.forEach(function (hid) {
+            const hMap = state.heroEquipped && state.heroEquipped[hid];
+            if (hMap && hMap[pen.dropItem.slot] === dropId) hMap[pen.dropItem.slot] = null;
+          });
+          syncActiveHeroEquippedRef();
+          composeHeroSprites();
+          const dp = pen.deathPos || { zoneId: state.zoneId, x: zMap.spawn.x, y: zMap.spawn.y };
+          const dropZoneMap = window.U3_MAPS.getZoneMap(dp.zoneId);
+          const rx = Math.round(dp.x);
+          const ry = Math.round(dp.y);
+          const validDropTile = window.U3_MAPS.isTileWalkable(dp.zoneId, rx, ry);
+          state.droppedEquip = {
+            eqId: dropId,
+            name: pen.dropItem.name,
+            slot: pen.dropItem.slot,
+            zoneId: dp.zoneId,
+            x: validDropTile ? dp.x : dropZoneMap.spawn.x,
+            y: validDropTile ? dp.y : dropZoneMap.spawn.y,
+            prevHeroId: getActiveHeroId(),
+            droppedAtMs: Date.now()
+          };
+          showToast('💸 支付 ' + pen.coinCost + ' 🪙 復活！🎒【' + pen.dropItem.name + '】掉落在陣亡地點，快走回去撿回！');
+        } else {
+          showToast('💸 支付 ' + pen.coinCost + ' 🪙 滿心復活回到起點！');
+        }
+        state.battle = null;
         state.px = zMap.spawn.x;
         state.py = zMap.spawn.y;
         state.hp = getMaxHp();
-        state.invulnUntil = performance.now() + 1500;
+        state.invulnUntil = performance.now() + 2000;
         updateHud();
         renderBattleOverlay();
+        saveProgress(true);
       } else if (id === 'copySaveCodeBtn') {
         const ta = document.getElementById('exportSaveText');
         if (ta) { ta.select(); try { navigator.clipboard.writeText(ta.value); } catch (_e) {} showToast('📋 已複製存檔碼！'); }
@@ -5376,6 +5606,8 @@
     state.inventory = [];
     state.defeatedBosses = [];
     state.openedChests = [];
+    state.droppedEquip = null;
+    state.lostBossDrops = [];
     state.readLandmarks = {};
     state.questionStats = {};
     state.hp = getMaxHp();
