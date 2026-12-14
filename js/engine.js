@@ -236,7 +236,10 @@
 
     images: {},
     composedHero: { down: null, up: null, right: null, left: null },
-    resetAnalog: null
+    resetAnalog: null,
+    resetSkillAim: null,
+    suppressBtnAClickUntil: 0,
+    aimSkill: { active: false, aiming: false, moved: false, canceling: false, angle: Math.PI / 2, dx: 0, dy: 1 }
   };
 
   /* ---------- 資料查詢輔助 ---------- */
@@ -1369,8 +1372,8 @@
         if (prompt) prompt.textContent = '📖 點擊或按 [A] 讀「' + near.target.title + '」';
       }
     } else {
-      if (sub) sub.textContent = '揮劍/互動';
-      if (prompt) prompt.textContent = '⚔️ 按 [A] 揮劍斬擊／點發光地標讀課本';
+      if (sub) sub.textContent = '揮劍/瞄準';
+      if (prompt) prompt.textContent = '⚔️ 輕點 [A] 揮劍互動／長按滑動 360° 瞄準';
     }
   }
 
@@ -1378,6 +1381,7 @@
   function openLandmarkCard(lm) {
     if (!lm) return;
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     state.keysDown = {};
     clearEnemyAttacks();
     state.activeLandmark = lm;
@@ -1456,6 +1460,7 @@
 
   function openDialog(speaker, pages, portraitSrc, onDone) {
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     state.keysDown = {};
     clearEnemyAttacks();
     state.dialog = { speaker: speaker, pages: pages, idx: 0, portraitSrc: portraitSrc || '', onDone: onDone || null };
@@ -1601,6 +1606,7 @@
     }
 
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     state.keysDown = {};
     state.projectiles = [];
     clearEnemyAttacks();
@@ -2267,6 +2273,7 @@
   /** 未解鎖傳送門彈回安全格，避免對話框關閉後原地重複觸發卡死 */
   function bounceHeroFromLockedPortal(zMap, portalX, portalY) {
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     state.keysDown = {};
     state.tapNudge = null;
     const candidates = [];
@@ -2983,18 +2990,85 @@
     }
   }
 
-  function triggerSwordSlash() {
+  function getWeaponAimProfile() {
+    const wId = state.equipped.weapon;
+    if (hasEquippedSkill('aoe_earth_pulse') || wId === 'eq_wpn_earth_god_staff') {
+      return { shape: 'circle', range: 1.35, color: '#34D399', accent: '#EAB308' };
+    }
+    if (hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff') {
+      return { shape: 'triple_ray', range: 6.5, spreadDeg: 18, color: '#38BDF8', accent: '#34D399' };
+    }
+    if (hasEquippedSkill('range_dragon_flame') || wId === 'eq_wpn_black_dragon_sword') {
+      return { shape: 'ray', range: 6.0, color: '#EF4444', accent: '#FCA5A5' };
+    }
+    if (hasEquippedSkill('range_bow') || wId === 'eq_wpn_bow') {
+      return { shape: 'ray', range: 6.5, color: '#22D3EE', accent: '#FEF08A' };
+    }
+    if (hasEquippedSkill('range_fire_magic') || wId === 'eq_wpn_fire_wand') {
+      return { shape: 'ray', range: 5.5, color: '#F97316', accent: '#FEF08A' };
+    }
+    if (hasEquippedSkill('range_ice_magic') || wId === 'eq_wpn_ice_wand') {
+      return { shape: 'ray', range: 5.5, color: '#7DD3FC', accent: '#FFFFFF' };
+    }
+    if (hasEquippedSkill('range_star_wave') || wId === 'eq_wpn_star_wand') {
+      return { shape: 'ray', range: 4.5, color: '#F472B6', accent: '#FEF08A' };
+    }
+    if (hasEquippedSkill('range_wave') || wId === 'eq_wpn_wave_blade') {
+      return { shape: 'ray', range: 4.5, color: '#10B981', accent: '#A7F3D0' };
+    }
+    if (hasEquippedSkill('range_ink') || wId === 'eq_wpn_bamboo_brush') {
+      return { shape: 'ray', range: 3.0, color: '#94A3B8', accent: '#F8FAFC' };
+    }
+    return { shape: 'cone', range: 1.45, halfArc: 1.0, color: '#FACC15', accent: '#FFFFFF' };
+  }
+
+  function drawAimRay(ctx, cx, cy, angle, lenPx, baseColor, accentColor) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.globalAlpha = 0.24;
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, -11, Math.max(20, lenPx - 14), 22);
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(Math.max(20, lenPx - 12), 0);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = baseColor;
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(lenPx + 2, 0);
+    ctx.lineTo(lenPx - 18, -13);
+    ctx.lineTo(lenPx - 18, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function triggerSwordSlash(customAngle) {
     const now = performance.now();
     if (now - state.lastSlashMs < 260) return;
     state.lastSlashMs = now;
     AudioEngine.playSlash();
 
-    const dirVec = {
-      up: { dx: 0, dy: -1, angle: -Math.PI / 2 },
-      down: { dx: 0, dy: 1, angle: Math.PI / 2 },
-      left: { dx: -1, dy: 0, angle: Math.PI },
-      right: { dx: 1, dy: 0, angle: 0 }
-    }[state.dir] || { dx: 0, dy: 1, angle: Math.PI / 2 };
+    let dirVec;
+    if (typeof customAngle === 'number' && !isNaN(customAngle)) {
+      dirVec = { dx: Math.cos(customAngle), dy: Math.sin(customAngle), angle: customAngle };
+      state.dir = Math.abs(dirVec.dx) >= Math.abs(dirVec.dy) ? (dirVec.dx >= 0 ? 'right' : 'left') : (dirVec.dy >= 0 ? 'down' : 'up');
+    } else {
+      dirVec = {
+        up: { dx: 0, dy: -1, angle: -Math.PI / 2 },
+        down: { dx: 0, dy: 1, angle: Math.PI / 2 },
+        left: { dx: -1, dy: 0, angle: Math.PI },
+        right: { dx: 1, dy: 0, angle: 0 }
+      }[state.dir] || { dx: 0, dy: 1, angle: Math.PI / 2 };
+    }
 
     const wId = state.equipped.weapon;
     const art = getArt();
@@ -3589,6 +3663,86 @@
         ctx.restore();
       }
     });
+
+    // 7.8 傳說對決式 360° 技能瞄準指示器（長按滑動 A 鍵時顯示）
+    if (state.aimSkill && state.aimSkill.aiming && !state.battle && !state.modalType && !state.dialog && !state.activeLandmark) {
+      const prof = getWeaponAimProfile();
+      const acx = (state.px - camX) * DRAW_TILE + DRAW_TILE / 2;
+      const acy = (state.py - camY) * DRAW_TILE + DRAW_TILE / 2;
+      const baseColor = state.aimSkill.canceling ? '#EF4444' : prof.color;
+      const accentColor = state.aimSkill.canceling ? '#FCA5A5' : prof.accent;
+      const rangePx = DRAW_TILE * prof.range;
+      const aimAng = state.aimSkill.angle;
+
+      ctx.save();
+      ctx.globalAlpha = 0.25;
+      ctx.strokeStyle = baseColor;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(acx, acy, rangePx, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      if (prof.shape === 'circle') {
+        ctx.save();
+        ctx.globalAlpha = 0.24;
+        ctx.fillStyle = baseColor;
+        ctx.beginPath();
+        ctx.arc(acx, acy, rangePx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(acx, acy, rangePx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (prof.shape === 'cone') {
+        ctx.save();
+        ctx.globalAlpha = 0.26;
+        ctx.fillStyle = baseColor;
+        ctx.beginPath();
+        ctx.moveTo(acx, acy);
+        ctx.arc(acx, acy, rangePx, aimAng - prof.halfArc, aimAng + prof.halfArc);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 0.92;
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(acx, acy);
+        ctx.arc(acx, acy, rangePx, aimAng - prof.halfArc, aimAng + prof.halfArc);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+      } else if (prof.shape === 'triple_ray') {
+        [-prof.spreadDeg, 0, prof.spreadDeg].forEach(function (deg) {
+          drawAimRay(ctx, acx, acy, aimAng + (deg * Math.PI) / 180, rangePx, baseColor, accentColor);
+        });
+      } else {
+        drawAimRay(ctx, acx, acy, aimAng, rangePx, baseColor, accentColor);
+      }
+
+      if (state.aimSkill.canceling) {
+        ctx.save();
+        ctx.font = 'bold 13px "Noto Sans TC", sans-serif';
+        const cTxt = '✕ 鬆手取消';
+        const cw = Math.ceil(ctx.measureText(cTxt).width) + 18;
+        ctx.fillStyle = 'rgba(153, 27, 27, 0.92)';
+        ctx.strokeStyle = '#FCA5A5';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(acx - cw / 2, acy - 68, cw, 24, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cTxt, acx, acy - 56);
+        ctx.restore();
+      }
+    }
 
     // 8. 主角（無敵閃爍 + 揮劍微步前衝 + 5 層離屏預合成紙娃娃）
     const heroSprite = state.composedHero[state.dir] || state.composedHero.down;
@@ -4242,6 +4396,7 @@
     state.keysDown = {};
     state.tapNudge = null;
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     ov.classList.remove('hidden');
     const btn = document.getElementById('startAdventureBtn');
     if (btn) setTimeout(function () { try { btn.focus(); } catch (_e) {} }, 40);
@@ -4279,6 +4434,7 @@
     state.keysDown = {};
     state.tapNudge = null;
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     AudioEngine.playVictory();
     ov.classList.remove('hidden');
   }
@@ -4307,6 +4463,7 @@
     const lmOv = document.getElementById('landmarkOverlay');
     if (lmOv) lmOv.classList.add('hidden');
     if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
     state.keysDown = {};
     state.tapNudge = null;
     state.started = false;
@@ -4437,6 +4594,156 @@
       });
       window.addEventListener('blur', function () { activePid = null; state.keysDown = {}; resetAnalog(); });
       document.addEventListener('visibilitychange', function () { if (document.hidden) { activePid = null; state.keysDown = {}; resetAnalog(); } });
+    }
+
+    // 傳說對決式 A 鍵技能輪盤（獨立 pointerId，支援左手搖桿移動＋右手長按滑動 360° 瞄準與取消）
+    const skillAimPad = document.getElementById('skillAimPad');
+    const skillCancelZone = document.getElementById('skillCancelZone');
+    const btnAEl = document.getElementById('btnA');
+    function dirToAngle(d) {
+      if (d === 'up') return -Math.PI / 2;
+      if (d === 'left') return Math.PI;
+      if (d === 'right') return 0;
+      return Math.PI / 2;
+    }
+    function resetSkillAim() {
+      state.aimSkill.active = false;
+      state.aimSkill.aiming = false;
+      state.aimSkill.moved = false;
+      state.aimSkill.canceling = false;
+      if (btnAEl) {
+        btnAEl.classList.remove('is-pressed', 'is-aiming', 'is-canceling');
+        btnAEl.style.transform = '';
+      }
+      if (skillAimPad) skillAimPad.classList.remove('is-aiming', 'is-canceling');
+      if (skillCancelZone) skillCancelZone.classList.remove('is-visible', 'is-hovered');
+    }
+    state.resetSkillAim = resetSkillAim;
+
+    if (skillAimPad && btnAEl) {
+      let aimPid = null;
+      let holdTimer = null;
+      function canStartAiming() {
+        return !!(state.started && !state.battle && !state.modalType && !state.dialog && !state.activeLandmark && !state.worldIntroActive && !state.unit4PortalOpen);
+      }
+      function updateAimVisuals(cx, cy) {
+        const rect = skillAimPad.getBoundingClientRect();
+        const padCx = rect.left + rect.width / 2;
+        const padCy = rect.top + rect.height / 2;
+        const dx = cx - padCx;
+        const dy = cy - padCy;
+        const maxR = Math.max(18, rect.width * 0.34);
+        const dist = Math.hypot(dx, dy);
+        const scale = dist > maxR ? maxR / dist : 1;
+
+        if (dist >= 10) {
+          state.aimSkill.aiming = true;
+          state.aimSkill.moved = true;
+          if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+          const ang = Math.atan2(dy, dx);
+          state.aimSkill.angle = ang;
+          state.aimSkill.dx = Math.cos(ang);
+          state.aimSkill.dy = Math.sin(ang);
+          state.dir = Math.abs(state.aimSkill.dx) >= Math.abs(state.aimSkill.dy)
+            ? (state.aimSkill.dx >= 0 ? 'right' : 'left')
+            : (state.aimSkill.dy >= 0 ? 'down' : 'up');
+        }
+
+        if (state.aimSkill.aiming) {
+          btnAEl.style.transform = 'translate(' + (dx * scale).toFixed(1) + 'px,' + (dy * scale).toFixed(1) + 'px)';
+          let isCancel = false;
+          if (skillCancelZone) {
+            skillCancelZone.classList.add('is-visible');
+            const cRect = skillCancelZone.getBoundingClientRect();
+            const pad = 16;
+            if (cx >= cRect.left - pad && cx <= cRect.right + pad && cy >= cRect.top - pad && cy <= cRect.bottom + pad) {
+              isCancel = true;
+            }
+          }
+          if (!isCancel && dy < -rect.height * 0.62 && Math.abs(dx) < rect.width * 0.75) {
+            isCancel = true;
+          }
+          state.aimSkill.canceling = isCancel;
+          btnAEl.classList.toggle('is-aiming', !isCancel);
+          btnAEl.classList.toggle('is-canceling', isCancel);
+          skillAimPad.classList.toggle('is-aiming', !isCancel);
+          skillAimPad.classList.toggle('is-canceling', isCancel);
+          if (skillCancelZone) skillCancelZone.classList.toggle('is-hovered', isCancel);
+        }
+      }
+
+      skillAimPad.addEventListener('touchstart', function (ev) { ev.preventDefault(); }, { passive: false });
+      skillAimPad.addEventListener('touchmove', function (ev) { ev.preventDefault(); }, { passive: false });
+      skillAimPad.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+
+      skillAimPad.addEventListener('pointerdown', function (ev) {
+        ev.preventDefault();
+        blurActiveControl();
+        if (!canStartAiming()) {
+          state.suppressBtnAClickUntil = performance.now() + 350;
+          handleActionA();
+          return;
+        }
+        if (aimPid !== null && aimPid !== ev.pointerId) {
+          if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+          resetSkillAim();
+        }
+        aimPid = ev.pointerId;
+        state.aimSkill.active = true;
+        state.aimSkill.aiming = false;
+        state.aimSkill.moved = false;
+        state.aimSkill.canceling = false;
+        const initAng = dirToAngle(state.dir);
+        state.aimSkill.angle = initAng;
+        state.aimSkill.dx = Math.cos(initAng);
+        state.aimSkill.dy = Math.sin(initAng);
+        btnAEl.classList.add('is-pressed');
+        try { skillAimPad.setPointerCapture(ev.pointerId); } catch (_e) {}
+
+        if (holdTimer) clearTimeout(holdTimer);
+        holdTimer = setTimeout(function () {
+          holdTimer = null;
+          if (aimPid === null || !canStartAiming()) return;
+          state.aimSkill.aiming = true;
+          btnAEl.classList.add('is-aiming');
+          skillAimPad.classList.add('is-aiming');
+          if (skillCancelZone) skillCancelZone.classList.add('is-visible');
+        }, 170);
+      });
+
+      window.addEventListener('pointermove', function (ev) {
+        if (aimPid !== null && ev.pointerId === aimPid) {
+          updateAimVisuals(ev.clientX, ev.clientY);
+        }
+      });
+
+      function finishSkillAim(ev, canceledBySystem) {
+        if (aimPid === null || (ev && ev.pointerId !== undefined && ev.pointerId !== aimPid)) return;
+        aimPid = null;
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        const wasAiming = state.aimSkill.aiming;
+        const wasMoved = state.aimSkill.moved;
+        const wasCanceling = state.aimSkill.canceling;
+        const releaseAngle = state.aimSkill.angle;
+        state.suppressBtnAClickUntil = performance.now() + 350;
+        resetSkillAim();
+        if (canceledBySystem) return;
+        if (wasCanceling) {
+          spawnFloatText(state.px, state.py - 0.85, '✕ 已取消', '#FCA5A5');
+          return;
+        }
+        if (wasAiming && wasMoved) {
+          triggerSwordSlash(releaseAngle);
+        } else {
+          handleActionA();
+        }
+      }
+
+      window.addEventListener('pointerup', function (ev) { finishSkillAim(ev, false); });
+      window.addEventListener('pointercancel', function (ev) { finishSkillAim(ev, true); });
+      skillAimPad.addEventListener('lostpointercapture', function (ev) { finishSkillAim(ev, true); });
+      window.addEventListener('blur', function () { aimPid = null; if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } resetSkillAim(); });
+      document.addEventListener('visibilitychange', function () { if (document.hidden) { aimPid = null; if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } resetSkillAim(); } });
     }
 
     const moveCodes = { ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', KeyW: 'KeyW', KeyS: 'KeyS', KeyA: 'KeyA', KeyD: 'KeyD' };
@@ -4720,7 +5027,11 @@
       const target = ev.target.closest('button');
       if (!target) { if (ev.target.id === 'modalBackdrop') closeModal(); return; }
       const id = target.id;
-      if (id === 'btnA') { blurActiveControl(); handleActionA(); }
+      if (id === 'btnA') {
+        blurActiveControl();
+        if (performance.now() < (state.suppressBtnAClickUntil || 0)) return;
+        handleActionA();
+      }
       else if (id === 'btnB') {
         blurActiveControl();
         if (state.modalType) closeModal();
