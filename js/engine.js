@@ -1,0 +1,4599 @@
+/**
+ * 六上社會第三單元 ARPG — 薩爾達 2.0 主遊戲引擎
+ * 功能：4-bit Autotile 離屏地形烘焙、亞格位移動＋角落滑步、巡邏怪 AI、
+ *       主動揮劍＋暫停答題增傷（QUIZ_FREEZE）、愛心制 HUD、9 組 NPC 對話與 5 層紙娃娃換裝
+ * 檔案：js/engine.js
+ */
+(function () {
+  'use strict';
+
+  let CANVAS_W = 1280;
+  let CANVAS_H = 800;
+  const DRAW_TILE = 80;
+  const PLAYER_SPEED = 4.35; // 格/秒
+  const PLAYER_RADIUS = 0.27;
+  const BUFFER_BASE_MS = 2500;
+  const CRIT_BASE_MS = 6500;
+  const FAST_BASE_MS = 12500;
+  const UNIT4_PORTAL_POS = { x: 22, y: 4 };
+  const DRAGON_SET_IDS = ['eq_head_dragon_helm', 'eq_cape_dragon_armor', 'eq_wpn_black_dragon_sword'];
+
+  function isFinalDragonMonster(m) {
+    return !!(m && m.def && m.def.id === 'boss_tech_dragon');
+  }
+
+  function getMonsterScale(m) {
+    if (!m) return 1.0;
+    if (m.noQuiz) return m.isRanged ? 0.95 : 0.82;
+    return m.isBoss ? 1.48 : 1.2;
+  }
+
+  function getMonsterDrawSize(m) {
+    const baseSize = Math.round(DRAW_TILE * getMonsterScale(m));
+    return isFinalDragonMonster(m) ? baseSize * 2 : baseSize;
+  }
+
+  function getMonsterMeleeRadius(m) {
+    if (isFinalDragonMonster(m)) return 2.15;
+    return (m && m.isBoss) ? 1.45 : 1.25;
+  }
+
+  function getMonsterProjRadius(m) {
+    if (isFinalDragonMonster(m)) return 1.55;
+    return (m && m.isBoss) ? 0.95 : 0.78;
+  }
+
+  function getWrongAnswerDamage(monObj) {
+    if (monObj && monObj.isBoss) {
+      return isFinalDragonMonster(monObj) ? 50 : 40;
+    }
+    const zIdx = (window.U3_MAPS && window.U3_MAPS.ZONE_ORDER) ? window.U3_MAPS.ZONE_ORDER.indexOf(state.zoneId) : 0;
+    if (zIdx >= 4) return 40;
+    if (zIdx >= 2) return 35;
+    return 30;
+  }
+
+  function getMapContactDamage(m) {
+    if (m && m.def && m.def.atk) return Math.max(10, Number(m.def.atk));
+    return (m && m.isBoss) ? 28 : 18;
+  }
+
+  /* ---------- 16-bit Web Audio 音效引擎 ---------- */
+  const AudioEngine = {
+    ctx: null,
+    sfxEnabled: true,
+    bgmEnabled: true,
+    bgmMode: 'explore',
+    bgmTimer: null,
+    bgmStep: 0,
+    ensureCtx: function () {
+      if (!this.ctx && (window.AudioContext || window.webkitAudioContext)) {
+        const Ctor = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new Ctor();
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(function () {});
+      }
+      return this.ctx;
+    },
+    tone: function (freq, dur, type, vol, delay) {
+      if (!this.sfxEnabled) return;
+      const ctx = this.ensureCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime + (delay || 0);
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type || 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(vol || 0.1, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    },
+    startBgm: function () {
+      if (this.bgmTimer || !this.bgmEnabled) return;
+      const self = this;
+      const PENT = [261.6, 293.7, 329.6, 392.0, 440.0, 523.3, 587.3, 659.3];
+      const exploreNotes = [0, 2, 4, 5, 4, 2, 3, 1];
+      const battleNotes = [4, 6, 7, 5, 4, 7, 6, 5];
+      this.bgmTimer = setInterval(function () {
+        if (!self.bgmEnabled || document.hidden) return;
+        const ctx = self.ensureCtx();
+        if (!ctx) return;
+        const seq = self.bgmMode === 'battle' ? battleNotes : exploreNotes;
+        const freq = PENT[seq[self.bgmStep % seq.length]];
+        self.bgmStep += 1;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = self.bgmMode === 'battle' ? 'square' : 'triangle';
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(self.bgmMode === 'battle' ? 0.026 : 0.02, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.3);
+      }, 360);
+    },
+    stopBgm: function () {
+      if (this.bgmTimer) { clearInterval(this.bgmTimer); this.bgmTimer = null; }
+    },
+    playCursor: function () { this.tone(660, 0.06, 'square', 0.05); },
+    playSlash: function () { this.tone(420, 0.07, 'triangle', 0.08); this.tone(240, 0.08, 'sawtooth', 0.05, 0.03); },
+    playPickup: function () { this.tone(880, 0.07, 'sine', 0.09); this.tone(1174, 0.12, 'sine', 0.08, 0.06); },
+    playCodex: function () { this.tone(523, 0.09, 'triangle', 0.09); this.tone(784, 0.14, 'triangle', 0.09, 0.09); },
+    playHit: function (isCrit) {
+      this.tone(isCrit ? 880 : 520, 0.12, 'sawtooth', 0.1);
+      this.tone(isCrit ? 1174 : 660, 0.16, 'square', 0.08, 0.08);
+    },
+    playHurt: function () { this.tone(195, 0.14, 'sawtooth', 0.1); this.tone(140, 0.18, 'sawtooth', 0.09, 0.1); },
+    playWrong: function () { this.tone(220, 0.16, 'sawtooth', 0.09); this.tone(165, 0.22, 'sawtooth', 0.09, 0.14); },
+    playVictory: function () {
+      const notes = [523, 659, 784, 1046];
+      const self = this;
+      notes.forEach(function (f, i) { self.tone(f, 0.18, 'triangle', 0.1, i * 0.1); });
+    }
+  };
+
+  /* ---------- 遊戲全域狀態 ---------- */
+  const state = {
+    started: false,
+    classCode: '607',
+    teacherClassCode: '607',
+    seatNo: '',
+    pinHash: '',
+    accountRecord: null,
+    activeSlotId: '1',
+    pendingResetAction: null,
+    heroBuild: {
+      heroId: 'zhen',
+      stats: { pAtk: 4, pHp: 6, pFocus: 6, pLuck: 4 },
+      buildLocked: false,
+      lockedAt: 0
+    },
+    draftHeroId: 'zhen',
+    draftStats: { pAtk: 4, pHp: 6, pFocus: 6, pLuck: 4 },
+    draftPrevStats: null,
+    lastRerollMs: 0,
+
+    level: 1,
+    exp: 0,
+    hp: 100,
+    magic: 0,
+    coins: 0,
+    zoneId: 'zone_1_energy',
+    px: 2,
+    py: 4,
+    dir: 'down',
+    walkDist: 0,
+    keysDown: {},
+    joyVec: { x: 0, y: 0 },
+    tapNudge: null,
+    gamepadPrevA: false,
+    invulnUntil: 0,
+    slashAnim: null,
+    lastSlashMs: 0,
+    stepProtectUntil: 0,
+    lockedPortalLatch: null,
+    rippleCooldown: 0,
+
+    equipped: { head: null, weapon: null, offhand: null, cape: null, aura: null },
+    inventory: [],
+    defeatedBosses: [],
+    openedChests: [],
+    readLandmarks: {},
+    questionStats: {},
+    slowReadMode: false,
+    totalAnswered: 0,
+    totalCorrect: 0,
+    correctStreak: 0,
+    recentQIds: [],
+
+    zoneMonsters: [],
+    zoneLandmarks: [],
+    zoneNpcs: [],
+    zoneProps: [],
+    zoneChests: [],
+    drops: [],
+    projectiles: [],
+    enemyProjectiles: [],
+    enemyHazards: [],
+    particles: [],
+    ripples: [],
+    floatTexts: [],
+    bakedMapCanvas: null,
+    bakedZoneId: '',
+
+    hoverLandmarkId: null,
+    activeLandmark: null,
+    landmarkUnlockTimer: null,
+    dialog: null,
+    battle: null,
+    modalType: null,
+    modalTab: 'landmarks',
+    openingVideoOpen: false,
+    worldIntroActive: false,
+    unit4PortalOpen: false,
+    unit4PortalLatch: false,
+
+    images: {},
+    composedHero: { down: null, up: null, right: null, left: null },
+    resetAnalog: null
+  };
+
+  /* ---------- 資料查詢輔助 ---------- */
+  function getContent() {
+    return window.U3_CONTENT || { ZONES: [], HEROES: [], EQUIPMENT: [], LANDMARKS: [], MONSTERS: [], BOSSES: [], NPCS: [], QUICK_NOTES: [], CHESTS: [] };
+  }
+
+  function getArt() {
+    return window.U3_ART || {
+      SPRITE_SIZE: 192,
+      ANCHOR: { x: 96, y: 168 },
+      HERO_BODIES: {},
+      HERO_DRAGON_BODIES: {},
+      PORTRAITS: {},
+      EQUIP_LAYERS: {},
+      LANDMARK_SPRITES: {},
+      MONSTER_SPRITES: {},
+      NPC_SPRITES: {},
+      NPC_PORTRAITS: {},
+      TILESETS: {},
+      PROP_SPRITES: {}
+    };
+  }
+
+  function listFromCollection(col) {
+    if (!col) return [];
+    if (Array.isArray(col)) return col;
+    return Object.keys(col).map(function (k) { return col[k]; });
+  }
+
+  function getHeroList() {
+    const raw = listFromCollection(getContent().HEROES);
+    if (raw.length) return raw;
+    return [
+      { id: 'zhen', name: '朕老師', fullName: '朕老師', archetype: '⚖️ 均衡領隊型', baseStats: [4, 4, 5, 3], desc: '思辨穩定、攻血均衡' },
+      { id: 'boy', name: '阿凱', fullName: '男學生・阿凱', archetype: '⚡ 疾風先鋒型', baseStats: [5, 3, 5, 3], desc: '高攻極速、搶快輸出' },
+      { id: 'girl', name: '小蓮', fullName: '女學生・小蓮', archetype: '🛡️ 韌性探索型', baseStats: [3, 5, 3, 5], desc: '厚血容錯、幸運尋寶' }
+    ];
+  }
+
+  function getHeroDef(heroId) {
+    return getHeroList().find(function (h) { return h.id === heroId; }) || getHeroList()[0];
+  }
+
+  function getZoneDef(zoneId) {
+    const zs = listFromCollection(getContent().ZONES);
+    return zs.find(function (z) { return z.id === zoneId; }) || {
+      id: zoneId,
+      name: (window.U3_MAPS && window.U3_MAPS.getZoneMap(zoneId).title) || zoneId,
+      subtitle: '',
+      softCapLv: 10,
+      requiredLandmarks: 2,
+      bossId: ''
+    };
+  }
+
+  function getEquipList() { return listFromCollection(getContent().EQUIPMENT); }
+  function getEquipDef(eqId) { return getEquipList().find(function (e) { return e.id === eqId; }) || null; }
+
+  /** 愛心制血量上限：1 顆心 = 20 HP，半顆心 = 10 HP */
+  function getMaxHp() {
+    const pHp = Number((state.heroBuild && state.heroBuild.stats && state.heroBuild.stats.pHp) || 5);
+    let eqHp = 0;
+    Object.keys(state.equipped).forEach(function (slot) {
+      const eq = state.equipped[slot] ? getEquipDef(state.equipped[slot]) : null;
+      if (eq && eq.hpBonus) eqHp += Number(eq.hpBonus);
+    });
+    // 對齊 10 的倍數方便半顆心表示
+    const raw = 50 + pHp * 10 + (state.level - 1) * 10 + eqHp;
+    return Math.max(80, Math.round(raw / 10) * 10);
+  }
+
+  function getBaseAtk() {
+    const pAtk = Number((state.heroBuild && state.heroBuild.stats && state.heroBuild.stats.pAtk) || 5);
+    let eqAtk = 0;
+    Object.keys(state.equipped).forEach(function (slot) {
+      const eq = state.equipped[slot] ? getEquipDef(state.equipped[slot]) : null;
+      if (eq && eq.atkBonus) eqAtk += Number(eq.atkBonus);
+    });
+    return 15 + pAtk * 2 + (state.level - 1) * 3 + eqAtk;
+  }
+
+  function getFocusBonusMs() {
+    const pFocus = Number((state.heroBuild && state.heroBuild.stats && state.heroBuild.stats.pFocus) || 5);
+    let bonus = Math.max(0, pFocus - 3) * 400;
+    if (hasEquippedSkill('extend_quick_ms') || state.equipped.weapon === 'eq_wpn_ai_saber') bonus += 1500;
+    if (hasEquippedSkill('range_star_wave') || state.equipped.weapon === 'eq_wpn_star_wand') bonus += 1000;
+    if (state.slowReadMode) bonus += 2000;
+    return bonus;
+  }
+
+  function getCoinMultiplier() {
+    const pLuck = Number((state.heroBuild && state.heroBuild.stats && state.heroBuild.stats.pLuck) || 5);
+    let mul = 1 + Math.max(0, pLuck - 3) * 0.05;
+    if (hasEquippedSkill('coin_boost_25') || state.equipped.cape === 'eq_cape_ethics') mul += 0.25;
+    if (hasEquippedSkill('pink_cape_boost') || state.equipped.cape === 'eq_cape_pink_ribbon') mul += 0.20;
+    if (hasEquippedSkill('beret_luck') || state.equipped.head === 'eq_head_star_beret') mul += 0.15;
+    return mul;
+  }
+
+  function getHeroMoveSpeed() {
+    let mul = 1;
+    if (hasEquippedSkill('pink_cape_boost') || state.equipped.cape === 'eq_cape_pink_ribbon') mul += 0.12;
+    if (hasEquippedSkill('dragon_armor_wing') || state.equipped.cape === 'eq_cape_dragon_armor') mul += 0.15;
+    return PLAYER_SPEED * mul;
+  }
+
+  function grantDragonSetRewards() {
+    const added = [];
+    DRAGON_SET_IDS.forEach(function (eqId) {
+      if (state.inventory.indexOf(eqId) === -1) {
+        state.inventory.push(eqId);
+        added.push(eqId);
+      }
+    });
+    return added;
+  }
+
+  function equipDragonSet() {
+    if (state.defeatedBosses.indexOf('boss_tech_dragon') !== -1 || window.U3_TEST_MODE) {
+      grantDragonSetRewards();
+    }
+    DRAGON_SET_IDS.forEach(function (eqId) {
+      const eq = getEquipDef(eqId);
+      if (eq && state.inventory.indexOf(eqId) !== -1) state.equipped[eq.slot] = eqId;
+    });
+    state.hp = getMaxHp();
+    composeHeroSprites();
+    updateHud();
+    saveProgress(true);
+  }
+
+  function hasEquippedSkill(skillKey) {
+    let found = false;
+    Object.keys(state.equipped).forEach(function (slot) {
+      const eq = state.equipped[slot] ? getEquipDef(state.equipped[slot]) : null;
+      if (eq && eq.skillKey === skillKey) found = true;
+    });
+    return found;
+  }
+
+  function getExpToNext(lv) { return 80 + (lv - 1) * 40; }
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg) {
+    const box = document.getElementById('toastContainer');
+    if (!box) return;
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 2800);
+  }
+
+  function speakText(text) {
+    if (!window.speechSynthesis || !text) { showToast('目前瀏覽器不支援語音朗讀'); return; }
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(String(text));
+      u.lang = 'zh-TW';
+      u.rate = 0.96;
+      window.speechSynthesis.speak(u);
+    } catch (_err) {}
+  }
+
+  /* ---------- 均衡重骰數學模型（總池恆 20★，單項 [3,8]） ---------- */
+  const BASE_16_MAP = { zhen: [4, 4, 5, 3], boy: [5, 3, 5, 3], girl: [3, 5, 3, 5] };
+  const RECOMMENDED_20_MAP = { zhen: [5, 5, 6, 4], boy: [6, 4, 6, 4], girl: [4, 6, 4, 6] };
+
+  function getHeroBase16(heroId) {
+    const def = getHeroDef(heroId);
+    if (def && Array.isArray(def.baseArray) && def.baseArray.length === 4) return def.baseArray.slice();
+    if (def && Array.isArray(def.baseStats) && def.baseStats.length === 4) {
+      const s = def.baseStats[0] + def.baseStats[1] + def.baseStats[2] + def.baseStats[3];
+      if (s === 16) return def.baseStats.slice();
+    }
+    return (BASE_16_MAP[heroId] || [4, 4, 4, 4]).slice();
+  }
+
+  function rollBalancedStats(heroId) {
+    const arr = getHeroBase16(heroId).slice();
+    for (let i = 0; i < 4; i += 1) {
+      const candidates = [];
+      for (let idx = 0; idx < 4; idx += 1) {
+        if (arr[idx] < 8) candidates.push(idx);
+      }
+      const pick = candidates[Math.floor(Math.random() * candidates.length)];
+      arr[pick] += 1;
+    }
+    return { pAtk: arr[0], pHp: arr[1], pFocus: arr[2], pLuck: arr[3] };
+  }
+
+  function validateStats20(st) {
+    if (!st) return false;
+    const vals = [Number(st.pAtk), Number(st.pHp), Number(st.pFocus), Number(st.pLuck)];
+    let sum = 0;
+    for (let i = 0; i < 4; i += 1) {
+      if (isNaN(vals[i]) || vals[i] < 3 || vals[i] > 8) return false;
+      sum += vals[i];
+    }
+    return sum === 20;
+  }
+
+  /* ---------- 圖片載入與 5 層 Offscreen Canvas 紙娃娃預合成 ---------- */
+  function loadImageCached(src, onReady) {
+    if (!src) return null;
+    if (state.images[src]) {
+      const entry = state.images[src];
+      if (entry.loaded && onReady) onReady(entry.img);
+      return entry.img;
+    }
+    const img = new Image();
+    const rec = { img: img, loaded: false };
+    state.images[src] = rec;
+    img.onload = function () {
+      rec.loaded = true;
+      if (onReady) onReady(img);
+    };
+    img.src = src;
+    return img;
+  }
+
+  function preloadAllArt() {
+    const art = getArt();
+    listFromCollection(art.PORTRAITS).forEach(function (src) { loadImageCached(src); });
+    listFromCollection(art.NPC_PORTRAITS).forEach(function (src) { loadImageCached(src); });
+    listFromCollection(art.MONSTER_PORTRAITS).forEach(function (src) { loadImageCached(src); });
+
+    Object.keys(art.HERO_BODIES || {}).forEach(function (hk) {
+      const dirs = art.HERO_BODIES[hk] || {};
+      ['down', 'up', 'right'].forEach(function (d) {
+        if (dirs[d]) loadImageCached(dirs[d], function () { composeHeroSprites(); });
+      });
+    });
+    Object.keys(art.HERO_DRAGON_BODIES || {}).forEach(function (hk) {
+      const dirs = art.HERO_DRAGON_BODIES[hk] || {};
+      ['down', 'up', 'right'].forEach(function (d) {
+        if (dirs[d]) loadImageCached(dirs[d], function () { composeHeroSprites(); });
+      });
+    });
+    Object.keys(art.EQUIP_LAYERS || {}).forEach(function (eqId) {
+      const dirs = art.EQUIP_LAYERS[eqId] || {};
+      ['down', 'up', 'right', 'frontDown', 'frontRight'].forEach(function (d) {
+        if (dirs[d]) loadImageCached(dirs[d], function () { composeHeroSprites(); });
+      });
+    });
+    Object.keys(art.LANDMARK_SPRITES || {}).forEach(function (k) { loadImageCached(art.LANDMARK_SPRITES[k]); });
+    Object.keys(art.MONSTER_SPRITES || {}).forEach(function (k) { loadImageCached(art.MONSTER_SPRITES[k]); });
+    Object.keys(art.NPC_SPRITES || {}).forEach(function (k) { loadImageCached(art.NPC_SPRITES[k]); });
+    Object.keys(art.PROP_SPRITES || {}).forEach(function (k) { loadImageCached(art.PROP_SPRITES[k]); });
+    Object.keys(art.EQUIP_ICONS || {}).forEach(function (k) { loadImageCached(art.EQUIP_ICONS[k]); });
+    Object.keys(art.WEAPON_SWING_SPRITES || {}).forEach(function (k) { loadImageCached(art.WEAPON_SWING_SPRITES[k]); });
+    Object.keys(art.TILESETS || {}).forEach(function (zid) {
+      const ts = art.TILESETS[zid] || {};
+      Object.keys(ts).forEach(function (tk) {
+        loadImageCached(ts[tk], function () {
+          if (state.started && state.zoneId === zid) bakeZoneTerrain(zid);
+        });
+      });
+    });
+  }
+
+  function getLoadedImg(src) {
+    const e = src && state.images[src];
+    return (e && e.loaded) ? e.img : null;
+  }
+
+  function composeHeroSprites() {
+    const art = getArt();
+    const size = Number(art.SPRITE_SIZE || 192);
+    const heroId = state.started ? state.heroBuild.heroId : state.draftHeroId;
+    const useDragonSkin = state.equipped.cape === 'eq_cape_dragon_armor';
+    const bodyDirs = (art.HERO_BODIES && art.HERO_BODIES[heroId]) || {};
+    const dragonBodyDirs = (useDragonSkin && art.HERO_DRAGON_BODIES && art.HERO_DRAGON_BODIES[heroId]) || null;
+    const eqLayers = art.EQUIP_LAYERS || {};
+
+    ['down', 'up', 'right'].forEach(function (dir) {
+      const cvs = document.createElement('canvas');
+      cvs.width = size;
+      cvs.height = size;
+      const ctx = cvs.getContext('2d');
+      ctx.clearRect(0, 0, size, size);
+
+      const capeCfg = (!useDragonSkin && state.equipped.cape) ? eqLayers[state.equipped.cape] : null;
+      const capeImg = capeCfg ? getLoadedImg(capeCfg[dir]) : null;
+      const capeFrontKey = dir === 'down' ? 'frontDown' : (dir === 'right' ? 'frontRight' : '');
+      const capeFrontImg = (capeCfg && capeFrontKey && capeCfg[capeFrontKey]) ? getLoadedImg(capeCfg[capeFrontKey]) : null;
+      const dragonBodyImg = dragonBodyDirs ? getLoadedImg(dragonBodyDirs[dir]) : null;
+      const bodyImg = dragonBodyImg || getLoadedImg(bodyDirs[dir]);
+      const headImg = state.equipped.head && eqLayers[state.equipped.head] ? getLoadedImg(eqLayers[state.equipped.head][dir]) : null;
+      const wpnImg = state.equipped.weapon && eqLayers[state.equipped.weapon] ? getLoadedImg(eqLayers[state.equipped.weapon][dir]) : null;
+      const offImg = state.equipped.offhand && eqLayers[state.equipped.offhand] ? getLoadedImg(eqLayers[state.equipped.offhand][dir]) : null;
+      const auraImg = state.equipped.aura && eqLayers[state.equipped.aura] ? getLoadedImg(eqLayers[state.equipped.aura][dir]) : null;
+
+      if (dir !== 'up' && capeImg) ctx.drawImage(capeImg, 0, 0, size, size);
+      if (bodyImg) ctx.drawImage(bodyImg, 0, 0, size, size);
+      else drawFallbackHeroShape(ctx, size, heroId);
+      if (dir !== 'up' && capeFrontImg) ctx.drawImage(capeFrontImg, 0, 0, size, size);
+      if (headImg) ctx.drawImage(headImg, 0, 0, size, size);
+      if (wpnImg) ctx.drawImage(wpnImg, 0, 0, size, size);
+      if (dir === 'up' && capeImg) ctx.drawImage(capeImg, 0, 0, size, size);
+      if (offImg) ctx.drawImage(offImg, 0, 0, size, size);
+      if (auraImg) ctx.drawImage(auraImg, 0, 0, size, size);
+
+      state.composedHero[dir] = cvs;
+    });
+
+    const leftCvs = document.createElement('canvas');
+    leftCvs.width = size;
+    leftCvs.height = size;
+    const lCtx = leftCvs.getContext('2d');
+    if (state.composedHero.right) {
+      lCtx.save();
+      lCtx.translate(size, 0);
+      lCtx.scale(-1, 1);
+      lCtx.drawImage(state.composedHero.right, 0, 0, size, size);
+      lCtx.restore();
+    }
+    state.composedHero.left = leftCvs;
+  }
+
+  function drawFallbackHeroShape(ctx, size, heroId) {
+    const color = heroId === 'boy' ? '#2563EB' : (heroId === 'girl' ? '#F43F5E' : '#0F766E');
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.62, size * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FDE68A';
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.38, size * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /* ---------- 4-bit Autotile 薩爾達離屏地形烘焙 ---------- */
+  function bakeZoneTerrain(zoneId) {
+    if (!window.U3_MAPS) return;
+    const zMap = window.U3_MAPS.getZoneMap(zoneId);
+    const pal = zMap.palette;
+    const W = window.U3_MAPS.MAP_W;
+    const H = window.U3_MAPS.MAP_H;
+    const art = getArt();
+    const ts = (art.TILESETS && art.TILESETS[zoneId]) || {};
+
+    const cvs = document.createElement('canvas');
+    cvs.width = W * DRAW_TILE;
+    cvs.height = H * DRAW_TILE;
+    const ctx = cvs.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    const gImgs = [getLoadedImg(ts.ground_0), getLoadedImg(ts.ground_1), getLoadedImg(ts.ground_2)];
+    const pathImg = getLoadedImg(ts.path);
+    const wallTopImg = getLoadedImg(ts.wall_top);
+    const wallFaceImg = getLoadedImg(ts.wall_face);
+    const waterImg = getLoadedImg(ts.water_0);
+    const bridgeImg = getLoadedImg(ts.bridge);
+    const treeImg = getLoadedImg(ts.tree);
+    const portalImg = getLoadedImg(ts.portal);
+    const stallImg = getLoadedImg(ts.stall);
+
+    function tileAt(tx, ty) {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) return '#';
+      return zMap.grid[ty].charAt(tx);
+    }
+
+    // 1. 基底草地、圓角步道、水面底與 2.5D 岩壁
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const ch = tileAt(x, y);
+        const sx = x * DRAW_TILE;
+        const sy = y * DRAW_TILE;
+        const variant = ((x * 7 + y * 13) % 11 === 0) ? 2 : (((x * 3 + y * 5) % 4 === 0) ? 1 : 0);
+        const gImg = gImgs[variant] || gImgs[0];
+
+        if (gImg) {
+          ctx.drawImage(gImg, sx, sy, DRAW_TILE, DRAW_TILE);
+        } else {
+          ctx.fillStyle = ((x + y) % 2 === 0) ? pal.ground : pal.groundAlt;
+          ctx.fillRect(sx, sy, DRAW_TILE, DRAW_TILE);
+        }
+
+        if (ch === ',') {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+          ctx.fillRect(sx + 6, sy + 6, DRAW_TILE - 12, DRAW_TILE - 12);
+        }
+
+        if (ch === 'p') {
+          // 4-bit Bitmask 圓角步道過渡
+          const n = tileAt(x, y - 1) === 'p' || tileAt(x, y - 1) === '=';
+          const s = tileAt(x, y + 1) === 'p' || tileAt(x, y + 1) === '=';
+          const w = tileAt(x - 1, y) === 'p' || tileAt(x - 1, y) === '=';
+          const e = tileAt(x + 1, y) === 'p' || tileAt(x + 1, y) === '=';
+          const rTL = (!n && !w) ? 18 : 0;
+          const rTR = (!n && !e) ? 18 : 0;
+          const rBR = (!s && !e) ? 18 : 0;
+          const rBL = (!s && !w) ? 18 : 0;
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(sx + (w ? 0 : 4), sy + (n ? 0 : 4), DRAW_TILE - (w ? 0 : 4) - (e ? 0 : 4), DRAW_TILE - (n ? 0 : 4) - (s ? 0 : 4), [rTL, rTR, rBR, rBL]);
+          ctx.clip();
+          if (pathImg) ctx.drawImage(pathImg, sx, sy, DRAW_TILE, DRAW_TILE);
+          else {
+            ctx.fillStyle = pal.path;
+            ctx.fillRect(sx, sy, DRAW_TILE, DRAW_TILE);
+          }
+          ctx.restore();
+          ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(sx + (w ? 0 : 4), sy + (n ? 0 : 4), DRAW_TILE - (w ? 0 : 4) - (e ? 0 : 4), DRAW_TILE - (n ? 0 : 4) - (s ? 0 : 4), [rTL, rTR, rBR, rBL]);
+          ctx.stroke();
+        } else if (ch === '~' || ch === '=') {
+          if (waterImg) ctx.drawImage(waterImg, sx, sy, DRAW_TILE, DRAW_TILE);
+          else {
+            ctx.fillStyle = pal.water;
+            ctx.fillRect(sx, sy, DRAW_TILE, DRAW_TILE);
+          }
+          // 岸邊亮白水沫線
+          ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
+          ctx.lineWidth = 3;
+          if (tileAt(x, y - 1) !== '~' && tileAt(x, y - 1) !== '=') { ctx.beginPath(); ctx.moveTo(sx, sy + 2); ctx.lineTo(sx + DRAW_TILE, sy + 2); ctx.stroke(); }
+          if (tileAt(x, y + 1) !== '~' && tileAt(x, y + 1) !== '=') { ctx.beginPath(); ctx.moveTo(sx, sy + DRAW_TILE - 2); ctx.lineTo(sx + DRAW_TILE, sy + DRAW_TILE - 2); ctx.stroke(); }
+          if (ch === '=') {
+            if (bridgeImg) ctx.drawImage(bridgeImg, sx, sy, DRAW_TILE, DRAW_TILE);
+            else {
+              ctx.fillStyle = pal.bridge;
+              ctx.fillRect(sx, sy + 8, DRAW_TILE, DRAW_TILE - 16);
+            }
+          }
+        } else if (ch === '#') {
+          const isFace = y + 1 < H && tileAt(x, y + 1) !== '#';
+          const wImg = isFace ? (wallFaceImg || wallTopImg) : wallTopImg;
+          if (wImg) ctx.drawImage(wImg, sx, sy, DRAW_TILE, DRAW_TILE);
+          else {
+            ctx.fillStyle = pal.wall;
+            ctx.fillRect(sx, sy, DRAW_TILE, DRAW_TILE);
+            if (isFace) {
+              ctx.fillStyle = 'rgba(0,0,0,0.28)';
+              ctx.fillRect(sx, sy + DRAW_TILE * 0.5, DRAW_TILE, DRAW_TILE * 0.5);
+            }
+          }
+          if (isFace) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+            ctx.fillRect(sx, sy + DRAW_TILE, DRAW_TILE, 12);
+          }
+        } else if (ch === 'T') {
+          if (treeImg) ctx.drawImage(treeImg, sx, sy, DRAW_TILE, DRAW_TILE);
+          else {
+            ctx.fillStyle = pal.tree;
+            ctx.beginPath();
+            ctx.arc(sx + DRAW_TILE / 2, sy + DRAW_TILE / 2, DRAW_TILE * 0.38, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (ch === 'P') {
+          if (portalImg) ctx.drawImage(portalImg, sx, sy, DRAW_TILE, DRAW_TILE);
+          else {
+            ctx.fillStyle = pal.portal;
+            ctx.beginPath();
+            ctx.arc(sx + DRAW_TILE / 2, sy + DRAW_TILE / 2, DRAW_TILE * 0.34, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (ch === 'S') {
+          if (stallImg) ctx.drawImage(stallImg, sx, sy, DRAW_TILE, DRAW_TILE);
+          else {
+            ctx.fillStyle = pal.shop;
+            ctx.fillRect(sx + 8, sy + 8, DRAW_TILE - 16, DRAW_TILE - 16);
+          }
+        }
+      }
+    }
+
+    state.bakedMapCanvas = cvs;
+    state.bakedZoneId = zoneId;
+  }
+
+  /* ---------- 存檔打包與載入（v2 多紀錄檔架構） ---------- */
+  function buildSlotRecord() {
+    return {
+      slotId: String(state.activeSlotId || '1'),
+      updatedAt: Date.now(),
+      heroBuild: {
+        heroId: state.heroBuild.heroId,
+        stats: {
+          pAtk: state.heroBuild.stats.pAtk,
+          pHp: state.heroBuild.stats.pHp,
+          pFocus: state.heroBuild.stats.pFocus,
+          pLuck: state.heroBuild.stats.pLuck
+        },
+        buildLocked: !!state.heroBuild.buildLocked,
+        lockedAt: state.heroBuild.lockedAt || Date.now()
+      },
+      progress: {
+        level: state.level,
+        exp: state.exp,
+        hp: state.hp,
+        coins: state.coins,
+        zone: state.zoneId,
+        pos: { x: Math.round(state.px * 10) / 10, y: Math.round(state.py * 10) / 10 },
+        equipped: {
+          head: state.equipped.head || null,
+          weapon: state.equipped.weapon || null,
+          offhand: state.equipped.offhand || null,
+          cape: state.equipped.cape || null,
+          aura: state.equipped.aura || null
+        },
+        inventory: state.inventory.slice(),
+        defeatedBosses: state.defeatedBosses.slice(),
+        openedChests: state.openedChests.slice(),
+        readLandmarks: Object.assign({}, state.readLandmarks),
+        questionStats: Object.assign({}, state.questionStats),
+        slowReadMode: !!state.slowReadMode,
+        totalAnswered: state.totalAnswered,
+        totalCorrect: state.totalCorrect
+      }
+    };
+  }
+
+  function buildExportPayload() {
+    const slotRec = buildSlotRecord();
+    return {
+      classCode: state.classCode || '607',
+      seatNo: state.seatNo,
+      pinHash: state.pinHash,
+      slotId: slotRec.slotId,
+      updatedAt: slotRec.updatedAt,
+      heroBuild: slotRec.heroBuild,
+      progress: slotRec.progress
+    };
+  }
+
+  function buildSaveRecord() {
+    const cc = state.classCode || '607';
+    if (!state.accountRecord || state.accountRecord.seatNo !== state.seatNo || (state.accountRecord.classCode || '607') !== cc) {
+      state.accountRecord = window.U3_SAVE
+        ? window.U3_SAVE.createEmptyAccount(state.seatNo, state.pinHash, cc)
+        : { schemaVersion: 2, classCode: cc, seatNo: state.seatNo, pinHash: state.pinHash, updatedAt: Date.now(), slots: { '1': null, '2': null, '3': null } };
+    }
+    const sid = String(state.activeSlotId || '1');
+    if (!state.accountRecord.slots) state.accountRecord.slots = { '1': null, '2': null, '3': null };
+    state.accountRecord.schemaVersion = 2;
+    state.accountRecord.classCode = cc;
+    state.accountRecord.pinHash = state.pinHash;
+    state.accountRecord.updatedAt = Date.now();
+    state.accountRecord.slots[sid] = buildSlotRecord();
+    return state.accountRecord;
+  }
+
+  function applySlotRecord(rec, seatNo, pinHash, classCode) {
+    state.classCode = classCode || state.classCode || '607';
+    state.seatNo = seatNo || state.seatNo;
+    state.pinHash = pinHash || state.pinHash;
+    state.activeSlotId = String((rec && rec.slotId) || state.activeSlotId || '1');
+    state.heroBuild = {
+      heroId: (rec && rec.heroBuild && rec.heroBuild.heroId) || 'zhen',
+      stats: Object.assign({ pAtk: 5, pHp: 5, pFocus: 5, pLuck: 5 }, (rec && rec.heroBuild && rec.heroBuild.stats) || {}),
+      buildLocked: !!(rec && rec.heroBuild && rec.heroBuild.buildLocked),
+      lockedAt: Number((rec && rec.heroBuild && rec.heroBuild.lockedAt) || Date.now())
+    };
+    const p = (rec && rec.progress) || {};
+    state.level = Math.max(1, Number(p.level || 1));
+    state.exp = Math.max(0, Number(p.exp || 0));
+    state.magic = 0;
+    state.correctStreak = 0;
+    state.recentQIds = [];
+    state.equipped = Object.assign({ head: null, weapon: null, offhand: null, cape: null, aura: null }, p.equipped || {});
+    state.hp = Math.min(getMaxHp(), Math.max(10, Number(p.hp || getMaxHp())));
+    state.coins = Math.max(0, Number(p.coins || 0));
+    state.zoneId = (window.U3_MAPS && window.U3_MAPS.ZONES[p.zone]) ? p.zone : 'zone_1_energy';
+    state.px = Number((p.pos && p.pos.x) != null ? p.pos.x : 2);
+    state.py = Number((p.pos && p.pos.y) != null ? p.pos.y : 4);
+    state.inventory = Array.isArray(p.inventory) ? p.inventory.slice() : [];
+    state.defeatedBosses = Array.isArray(p.defeatedBosses) ? p.defeatedBosses.slice() : [];
+    state.openedChests = Array.isArray(p.openedChests) ? p.openedChests.slice() : [];
+    state.readLandmarks = Object.assign({}, p.readLandmarks || {});
+    state.questionStats = Object.assign({}, p.questionStats || {});
+    state.slowReadMode = !!p.slowReadMode;
+    state.totalAnswered = Number(p.totalAnswered || 0);
+    state.totalCorrect = Number(p.totalCorrect || 0);
+    if (state.defeatedBosses.indexOf('boss_tech_dragon') !== -1) grantDragonSetRewards();
+  }
+
+  function saveProgress(forceCloud) {
+    if (!state.started || !window.U3_SAVE) return;
+    const rec = buildSaveRecord();
+    window.U3_SAVE.saveNowLocal(rec);
+    if (forceCloud) window.U3_SAVE.flushCloudSave(rec, true);
+  }
+
+  /* ---------- 分區載入：地標、NPC、草叢/木箱、寶箱、巡邏怪物 ---------- */
+  function buildZoneLandmarks(zoneId) {
+    const zMap = window.U3_MAPS.getZoneMap(zoneId);
+    const placements = zMap.landmarkPlacements || [];
+    const allLm = listFromCollection(getContent().LANDMARKS).filter(function (l) { return l.zoneId === zoneId; });
+    const used = {};
+
+    return placements.map(function (pl, idx) {
+      let lm = allLm.find(function (x) { return !used[x.id] && (x.spriteKey === pl.spriteKey || x.id === pl.idHint); });
+      if (!lm) lm = allLm.find(function (x) { return !used[x.id]; }) || allLm[idx];
+      if (lm) used[lm.id] = true;
+      const wTiles = Number((lm && lm.wTiles) || pl.wTiles || 1);
+      const hTiles = Number((lm && lm.hTiles) || pl.hTiles || 1);
+      const hitboxPadPx = (wTiles <= 1 && hTiles <= 1) ? Number((lm && lm.hitboxPadPx) || 16) : 0;
+
+      return {
+        id: (lm && lm.id) || pl.idHint || (zoneId + '_lm_' + idx),
+        zoneId: zoneId,
+        title: (lm && lm.title) || pl.spriteKey,
+        category: (lm && lm.category) || zMap.title,
+        summary: (lm && lm.summary) || '課本重點知識設施。',
+        pros: (lm && lm.pros) || '帶來生活便利與科技進步。',
+        cons: (lm && lm.cons) || '仍須留意環境與倫理挑戰。',
+        examTip: (lm && lm.examTip) || '注意比較各項科技優缺點！',
+        spriteKey: (lm && lm.spriteKey) || pl.spriteKey,
+        tileX: pl.tileX,
+        tileY: pl.tileY,
+        wTiles: wTiles,
+        hTiles: hTiles,
+        hitboxPadPx: hitboxPadPx
+      };
+    });
+  }
+
+  function buildZoneNpcs(zoneId) {
+    const zMap = window.U3_MAPS.getZoneMap(zoneId);
+    const allNpcs = listFromCollection(getContent().NPCS);
+    return (zMap.npcs || []).map(function (np) {
+      const def = allNpcs.find(function (d) { return (d.id === np.id || d.spriteKey === np.spriteKey) && d.zoneId === zoneId; })
+        || allNpcs.find(function (d) { return d.id === np.id || d.spriteKey === np.spriteKey; })
+        || { id: np.id, name: '科技嚮導', roleTitle: '探索支援', spriteKey: np.spriteKey, portraitKey: np.spriteKey, lines: ['歡迎來到本區！請記得先點擊發光地標複習課本知識喔！'] };
+      return {
+        id: def.id || np.id,
+        name: def.name || np.id,
+        roleTitle: def.roleTitle || '',
+        spriteKey: def.spriteKey || np.spriteKey,
+        portraitKey: def.portraitKey || np.spriteKey,
+        lines: Array.isArray(def.lines) ? def.lines : [String(def.lines || '祝你冒險順利！')],
+        x: np.x,
+        y: np.y
+      };
+    });
+  }
+
+  function hasWantedWrongInZone(zoneId) {
+    const qs = window.U3_QUESTIONS || [];
+    return qs.some(function (q) {
+      const st = state.questionStats[q.id];
+      return q.zoneId === zoneId && st && st.wrong > 0 && st.streak < 2;
+    });
+  }
+
+  function spawnZoneMonsters(zoneId) {
+    const zMap = window.U3_MAPS.getZoneMap(zoneId);
+    const mobs = listFromCollection(getContent().MONSTERS).filter(function (m) { return m.zoneId === zoneId && !m.isBoss; });
+    const boss = listFromCollection(getContent().BOSSES).find(function (b) { return b.zoneId === zoneId; })
+      || listFromCollection(getContent().MONSTERS).find(function (m) { return m.zoneId === zoneId && m.isBoss; });
+    const basicDefs = listFromCollection(getContent().BASIC_MOBS);
+
+    const wantedAvailable = hasWantedWrongInZone(zoneId);
+    let wantedAssigned = false;
+
+    const quizList = (zMap.monsterSpawns || []).map(function (sp, idx) {
+      if (sp.isBoss) {
+        if (!boss) return null;
+        const alreadyDefeated = state.defeatedBosses.indexOf(boss.id) !== -1;
+        return {
+          uid: boss.id + '_boss',
+          def: boss,
+          x: sp.x, y: sp.y,
+          spawnX: sp.x, spawnY: sp.y,
+          hp: Number(boss.hp || 160),
+          maxHp: Number(boss.hp || 160),
+          isBoss: true,
+          noQuiz: false,
+          isRanged: false,
+          defeated: alreadyDefeated,
+          isWanted: false,
+          patrolRadius: boss.id === 'boss_tech_dragon' ? 0.55 : 0.9,
+          patrolAngle: idx * 1.3,
+          pauseUntil: 0,
+          knockVx: 0, knockVy: 0, knockUntil: 0, flashUntil: 0, slowUntil: 0,
+          shootCooldownUntil: performance.now() + 2400,
+          aimWarnUntil: 0,
+          aimAngle: 0,
+          lockX: 0,
+          lockY: 0,
+          aimType: null
+        };
+      }
+      const def = mobs[sp.slotIndex % Math.max(1, mobs.length)] || mobs[0];
+      if (!def) return null;
+      const isWanted = wantedAvailable && !wantedAssigned;
+      if (isWanted) wantedAssigned = true;
+      const mHp = Number(def.hp || 50);
+      return {
+        uid: zoneId + '_m_' + idx,
+        def: def,
+        x: sp.x, y: sp.y,
+        spawnX: sp.x, spawnY: sp.y,
+        hp: mHp,
+        maxHp: mHp,
+        isBoss: false,
+        noQuiz: false,
+        isRanged: false,
+        defeated: false,
+        isWanted: isWanted,
+        patrolRadius: 2.2,
+        patrolAngle: idx * 1.7,
+        pauseUntil: 0,
+        knockVx: 0, knockVy: 0, knockUntil: 0, flashUntil: 0, slowUntil: 0
+      };
+    }).filter(Boolean);
+
+    const nowMs = performance.now();
+    const basicList = (zMap.basicMobSpawns || []).map(function (sp, idx) {
+      const def = basicDefs.find(function (b) { return b.id === sp.mobId; }) || basicDefs[0];
+      if (!def) return null;
+      const mHp = Number(def.hp || 45);
+      return {
+        uid: zoneId + '_bm_' + idx,
+        def: def,
+        x: sp.x, y: sp.y,
+        spawnX: sp.x, spawnY: sp.y,
+        hp: mHp,
+        maxHp: mHp,
+        isBoss: false,
+        noQuiz: true,
+        isRanged: !!def.isRanged,
+        defeated: false,
+        isWanted: false,
+        patrolRadius: 1.8,
+        patrolAngle: idx * 2.1,
+        pauseUntil: 0,
+        knockVx: 0, knockVy: 0, knockUntil: 0, flashUntil: 0, slowUntil: 0,
+        shootCooldownUntil: nowMs + 1400 + idx * 550,
+        aimWarnUntil: 0,
+        aimAngle: 0
+      };
+    }).filter(Boolean);
+
+    return quizList.concat(basicList);
+  }
+
+  function enterZone(zoneId, spawnMode) {
+    const zMap = window.U3_MAPS.getZoneMap(zoneId);
+    const zDef = getZoneDef(zoneId);
+    state.zoneId = zMap.id;
+    const pt = spawnMode === 'return' ? zMap.returnSpawn : zMap.spawn;
+    state.px = pt.x;
+    state.py = pt.y;
+    state.stepProtectUntil = Date.now() + 1200;
+    state.lockedPortalLatch = null;
+    state.drops = [];
+    state.projectiles = [];
+    clearEnemyAttacks();
+    state.particles = [];
+    state.ripples = [];
+    state.floatTexts = [];
+    state.zoneLandmarks = buildZoneLandmarks(zMap.id);
+    state.zoneNpcs = buildZoneNpcs(zMap.id);
+    state.zoneProps = (zMap.props || []).map(function (p) { return { id: p.id, type: p.type, x: p.x, y: p.y, cut: false }; });
+    state.zoneChests = (zMap.chests || []).map(function (c) {
+      return { id: c.id, x: c.x, y: c.y, coins: c.coins || 35, opened: state.openedChests.indexOf(c.id) !== -1 };
+    });
+    state.zoneMonsters = spawnZoneMonsters(zMap.id);
+    ensureHeroUnstuck();
+    bakeZoneTerrain(zMap.id);
+
+    const banner = document.getElementById('zoneBannerOverlay');
+    if (banner) {
+      banner.textContent = '📍 ' + zDef.name + (zDef.subtitle ? ' — ' + zDef.subtitle : '');
+      banner.classList.remove('hidden');
+      clearTimeout(banner._t);
+      banner._t = setTimeout(function () { banner.classList.add('hidden'); }, 2600);
+    }
+    updateHud();
+    saveProgress(true);
+  }
+
+  function getZoneReadCount(zoneId) {
+    const lms = state.zoneId === zoneId ? state.zoneLandmarks : buildZoneLandmarks(zoneId);
+    return lms.filter(function (l) { return !!state.readLandmarks[l.id]; }).length;
+  }
+
+  /* ---------- 經典薩爾達風愛心 HUD 更新 ---------- */
+  function renderHeartsHUD() {
+    const container = document.getElementById('heartsContainer');
+    if (!container) return;
+    const maxHp = getMaxHp();
+    const totalHearts = Math.max(4, Math.ceil(maxHp / 20));
+    let html = '';
+    for (let i = 0; i < totalHearts; i += 1) {
+      const rem = state.hp - i * 20;
+      if (rem >= 20) {
+        html += '<svg class="z-heart" viewBox="0 0 24 22"><path d="M12 21s-9-5.8-9-12.4C3 4.8 6 2 9.2 2c1.8 0 3.2 1 2.8 1 .4 0 1-.9 2.8-1C18 2 21 4.8 21 8.6 21 15.2 12 21 12 21z" fill="#EF4444" stroke="#FEF2F2" stroke-width="1.6"/><circle cx="7.5" cy="7" r="1.6" fill="#FCA5A5"/></svg>';
+      } else if (rem > 0) {
+        html += '<svg class="z-heart" viewBox="0 0 24 22"><defs><clipPath id="lh' + i + '"><rect x="0" y="0" width="12" height="22"/></clipPath></defs><path d="M12 21s-9-5.8-9-12.4C3 4.8 6 2 9.2 2c1.8 0 3.2 1 2.8 1 .4 0 1-.9 2.8-1C18 2 21 4.8 21 8.6 21 15.2 12 21 12 21z" fill="#1E293B" stroke="#94A3B8" stroke-width="1.5"/><path d="M12 21s-9-5.8-9-12.4C3 4.8 6 2 9.2 2c1.8 0 3.2 1 2.8 1 .4 0 1-.9 2.8-1C18 2 21 4.8 21 8.6 21 15.2 12 21 12 21z" fill="#EF4444" clip-path="url(#lh' + i + ')"/></svg>';
+      } else {
+        html += '<svg class="z-heart" viewBox="0 0 24 22"><path d="M12 21s-9-5.8-9-12.4C3 4.8 6 2 9.2 2c1.8 0 3.2 1 2.8 1 .4 0 1-.9 2.8-1C18 2 21 4.8 21 8.6 21 15.2 12 21 12 21z" fill="#1E293B" stroke="#64748B" stroke-width="1.5"/></svg>';
+      }
+    }
+    container.innerHTML = html;
+    const lifeBox = container.closest('.zelda-hud-life');
+    if (lifeBox) lifeBox.classList.toggle('is-critical', state.hp <= 20);
+  }
+
+  function updateHud() {
+    const zDef = getZoneDef(state.zoneId);
+    const zonePill = document.getElementById('zonePill');
+    const levelPill = document.getElementById('levelPill');
+    const coinPill = document.getElementById('coinPill');
+    const keyPill = document.getElementById('keyPill');
+    const bossPill = document.getElementById('bossProgressPill');
+    if (zonePill) zonePill.textContent = '📍 ' + zDef.name;
+    if (levelPill) levelPill.textContent = 'Lv.' + state.level;
+    if (coinPill) coinPill.textContent = String(state.coins);
+
+    const reqLm = Number(zDef.requiredLandmarks || 2);
+    const curRead = getZoneReadCount(state.zoneId);
+    if (keyPill) keyPill.textContent = Math.min(curRead, reqLm) + '/' + reqLm;
+    if (bossPill) bossPill.textContent = '👑 ' + state.defeatedBosses.length + '/5區';
+
+    const maxHp = getMaxHp();
+    const hpVal = document.getElementById('hpValueText');
+    if (hpVal) hpVal.textContent = state.hp + ' / ' + maxHp;
+    renderHeartsHUD();
+
+    const mFill = document.getElementById('magicBarFill');
+    const mVal = document.getElementById('magicValueText');
+    if (mFill) mFill.style.width = Math.min(100, state.magic) + '%';
+    if (mVal) mVal.textContent = Math.min(100, state.magic) + '%';
+
+    const wIcon = document.getElementById('hudWeaponIcon');
+    if (wIcon) {
+      const art = getArt();
+      const wId = state.equipped.weapon;
+      const iconKey = wId || 'starter';
+      const iconImg = art.EQUIP_ICONS && art.EQUIP_ICONS[iconKey];
+      const swingSrc = art.WEAPON_SWING_SPRITES && (wId ? art.WEAPON_SWING_SPRITES[wId] : art.WEAPON_SWING_SPRITES.starter);
+      const eqSrc = wId && art.EQUIP_LAYERS && art.EQUIP_LAYERS[wId] ? art.EQUIP_LAYERS[wId].down : '';
+      const finalSrc = iconImg || swingSrc || eqSrc;
+      wIcon.innerHTML = finalSrc ? '<img src="' + escapeHtml(finalSrc) + '" alt="">' : '🗡️';
+      const box = document.getElementById('hudSkillBox');
+      if (box) box.title = wId ? (getEquipDef(wId)?.name || '已裝備武器') : '數位初心短劍（預設武器）';
+    }
+
+    const totalRead = Object.keys(state.readLandmarks).length;
+    const totalLm = Math.max(14, listFromCollection(getContent().LANDMARKS).length);
+    const codexBtn = document.getElementById('openCodexBtn');
+    if (codexBtn) codexBtn.textContent = '📖 圖鑑 (' + totalRead + '/' + totalLm + ')';
+  }
+
+  /* ---------- Canvas 動態解析度（手機直式自動貼合容器比例，消除黑邊）與座標反算 ---------- */
+  function syncCanvasResolution(canvas) {
+    if (!canvas || !window.U3_MAPS) return;
+    const isPortraitPhone = window.innerWidth <= 719 && window.innerHeight > window.innerWidth;
+    let targetW = 1280;
+    let targetH = 800;
+    if (isPortraitPhone) {
+      const rect = canvas.getBoundingClientRect();
+      const maxMapW = window.U3_MAPS.MAP_W * DRAW_TILE;
+      const maxMapH = window.U3_MAPS.MAP_H * DRAW_TILE;
+      if (rect.width >= 120 && rect.height >= 120) {
+        const aspect = rect.width / rect.height;
+        const baseH = 920;
+        targetH = Math.min(maxMapH, Math.max(640, baseH));
+        targetW = Math.min(maxMapW, Math.max(640, Math.round(targetH * aspect)));
+      } else {
+        targetW = 860;
+        targetH = 920;
+      }
+    }
+    CANVAS_W = targetW;
+    CANVAS_H = targetH;
+    if (canvas.width !== CANVAS_W) canvas.width = CANVAS_W;
+    if (canvas.height !== CANVAS_H) canvas.height = CANVAS_H;
+  }
+
+  function clientToCanvasCoords(canvas, clientX, clientY) {
+    syncCanvasResolution(canvas);
+    const rect = canvas.getBoundingClientRect();
+    const canvasRatio = CANVAS_W / CANVAS_H;
+    const rectRatio = rect.width / Math.max(1, rect.height);
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (rectRatio > canvasRatio) {
+      drawW = rect.height * canvasRatio;
+      offsetX = (rect.width - drawW) / 2;
+    } else {
+      drawH = rect.width / canvasRatio;
+      offsetY = (rect.height - drawH) / 2;
+    }
+    return {
+      x: ((clientX - rect.left - offsetX) / Math.max(1, drawW)) * CANVAS_W,
+      y: ((clientY - rect.top - offsetY) / Math.max(1, drawH)) * CANVAS_H
+    };
+  }
+
+  function getCameraPos(visX, visY) {
+    const viewW = CANVAS_W / DRAW_TILE;
+    const viewH = CANVAS_H / DRAW_TILE;
+    const camX = Math.max(0, Math.min(window.U3_MAPS.MAP_W - viewW, visX - viewW / 2 + 0.5));
+    const camY = Math.max(0, Math.min(window.U3_MAPS.MAP_H - viewH, visY - viewH / 2 + 0.5));
+    return { camX: camX, camY: camY };
+  }
+
+  function hitTestLandmarkAtClient(canvas, clientX, clientY) {
+    const pt = clientToCanvasCoords(canvas, clientX, clientY);
+    if (pt.x < 0 || pt.x > CANVAS_W || pt.y < 0 || pt.y > CANVAS_H) return null;
+    const cam = getCameraPos(state.px, state.py);
+    const wx = pt.x / DRAW_TILE + cam.camX;
+    const wy = pt.y / DRAW_TILE + cam.camY;
+
+    const hits = state.zoneLandmarks.filter(function (lm) {
+      const pad = lm.hitboxPadPx / DRAW_TILE;
+      return wx >= lm.tileX - pad && wx <= lm.tileX + lm.wTiles + pad &&
+        wy >= lm.tileY - pad && wy <= lm.tileY + lm.hTiles + pad;
+    });
+    if (!hits.length) return null;
+    hits.sort(function (a, b) { return (b.tileY + b.hTiles) - (a.tileY + a.hTiles); });
+    return hits[0];
+  }
+
+  function findNearbyInteractable() {
+    // 收集身旁所有候選互動物件（NPC、寶箱、補給攤、知識地標），依距離最近優先回傳
+    const candidates = [];
+    state.zoneNpcs.forEach(function (n) {
+      const dist = Math.hypot(state.px - n.x, state.py - n.y);
+      if (dist <= 1.35) candidates.push({ type: 'npc', target: n, dist: dist });
+    });
+
+    state.zoneChests.forEach(function (c) {
+      if (c.opened) return;
+      const dist = Math.hypot(state.px - c.x, state.py - c.y);
+      if (dist <= 1.35) candidates.push({ type: 'chest', target: c, dist: dist });
+    });
+
+    const zMap = window.U3_MAPS.getZoneMap(state.zoneId);
+    if (zMap.shopSpot) {
+      const dist = Math.hypot(state.px - zMap.shopSpot.x, state.py - zMap.shopSpot.y);
+      if (dist <= 1.35) candidates.push({ type: 'shop', target: zMap.shopSpot, dist: dist });
+    }
+
+    state.zoneLandmarks.forEach(function (l) {
+      const cx = l.tileX + l.wTiles / 2 - 0.5;
+      const cy = l.tileY + l.hTiles / 2 - 0.5;
+      if (Math.abs(state.px - cx) <= l.wTiles / 2 + 0.95 && Math.abs(state.py - cy) <= l.hTiles / 2 + 0.95) {
+        const nearX = Math.max(l.tileX, Math.min(state.px, l.tileX + l.wTiles - 1));
+        const nearY = Math.max(l.tileY, Math.min(state.py, l.tileY + l.hTiles - 1));
+        const dist = Math.hypot(state.px - nearX, state.py - nearY);
+        candidates.push({ type: 'landmark', target: l, dist: dist });
+      }
+    });
+
+    if (!candidates.length) return null;
+    candidates.sort(function (a, b) { return a.dist - b.dist; });
+    return { type: candidates[0].type, target: candidates[0].target };
+  }
+
+  function updateContextActionPrompt() {
+    const near = findNearbyInteractable();
+    const sub = document.getElementById('btnASubLabel');
+    const prompt = document.getElementById('nearbyPromptText');
+    if (near) {
+      if (near.type === 'npc') {
+        if (sub) sub.textContent = '對話';
+        if (prompt) prompt.textContent = '💬 按 [A] 與「' + near.target.name + '」對話';
+      } else if (near.type === 'chest') {
+        if (sub) sub.textContent = '開寶箱';
+        if (prompt) prompt.textContent = '🎁 按 [A] 開啟繞路寶箱！';
+      } else if (near.type === 'shop') {
+        if (sub) sub.textContent = '買裝備';
+        if (prompt) prompt.textContent = '🎒 按 [A] 開啟科技裝備補給攤';
+      } else {
+        if (sub) sub.textContent = '讀知識';
+        if (prompt) prompt.textContent = '📖 點擊或按 [A] 讀「' + near.target.title + '」';
+      }
+    } else {
+      if (sub) sub.textContent = '揮劍/互動';
+      if (prompt) prompt.textContent = '⚔️ 按 [A] 揮劍斬擊／點發光地標讀課本';
+    }
+  }
+
+  /* ---------- 地標百科卡 & NPC 對話 & 開寶箱 ---------- */
+  function openLandmarkCard(lm) {
+    if (!lm) return;
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    state.keysDown = {};
+    clearEnemyAttacks();
+    state.activeLandmark = lm;
+    AudioEngine.playCodex();
+
+    const art = getArt();
+    const imgSrc = (art.LANDMARK_SPRITES && art.LANDMARK_SPRITES[lm.spriteKey]) || '';
+    const isRead = !!state.readLandmarks[lm.id];
+
+    document.getElementById('landmarkCatPill').textContent = lm.category || '課本知識';
+    const statusPill = document.getElementById('landmarkReadPill');
+    statusPill.textContent = isRead ? '✅ 已收錄至圖鑑' : '📖 初次閱讀獎勵 +20🪙 +10❤️';
+    statusPill.className = 'landmark-status-pill' + (isRead ? ' is-done' : '');
+
+    const imgEl = document.getElementById('landmarkCardImg');
+    imgEl.src = imgSrc || '';
+    imgEl.style.display = imgSrc ? 'block' : 'none';
+
+    document.getElementById('landmarkCardTitle').textContent = lm.title;
+    document.getElementById('landmarkSummaryText').textContent = lm.summary;
+    document.getElementById('landmarkProsText').textContent = lm.pros;
+    document.getElementById('landmarkConsText').textContent = lm.cons;
+    document.getElementById('landmarkTipText').textContent = lm.examTip;
+
+    const btn = document.getElementById('landmarkConfirmBtn');
+    clearTimeout(state.landmarkUnlockTimer);
+    if (isRead) {
+      btn.disabled = false;
+      btn.textContent = '✅ 關閉百科卡';
+    } else {
+      btn.disabled = true;
+      btn.textContent = '⏳ 請先閱讀 1.5 秒…';
+      state.landmarkUnlockTimer = setTimeout(function () {
+        btn.disabled = false;
+        btn.textContent = '💡 我讀懂了！（領取獎勵）';
+      }, 1500);
+    }
+
+    document.getElementById('landmarkOverlay').classList.remove('hidden');
+  }
+
+  function blurActiveControl() {
+    try {
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
+    } catch (_e) {}
+  }
+
+  function confirmLandmarkCard() {
+    const lm = state.activeLandmark;
+    if (!lm) return;
+    const isFirst = !state.readLandmarks[lm.id];
+    if (isFirst) {
+      state.readLandmarks[lm.id] = Date.now();
+      state.coins += 20;
+      state.hp = Math.min(getMaxHp(), state.hp + 10);
+      AudioEngine.playVictory();
+      showToast('📖 已收錄〈' + lm.title + '〉！獲得 +20 金幣、+半顆愛心');
+      updateHud();
+      saveProgress(true);
+      const zDef = getZoneDef(state.zoneId);
+      const reqLm = Number(zDef.requiredLandmarks || 2);
+      const curRead = getZoneReadCount(state.zoneId);
+      const bossAlive = zDef.bossId && state.defeatedBosses.indexOf(zDef.bossId) === -1;
+      if (curRead >= reqLm && bossAlive) {
+        showToast('🔑 鑰匙已集滿！前往東側 Boss 門挑戰守關魔王！');
+      }
+    }
+    state.activeLandmark = null;
+    document.getElementById('landmarkOverlay').classList.add('hidden');
+    blurActiveControl();
+  }
+
+  function openDialog(speaker, pages, portraitSrc, onDone) {
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    state.keysDown = {};
+    clearEnemyAttacks();
+    state.dialog = { speaker: speaker, pages: pages, idx: 0, portraitSrc: portraitSrc || '', onDone: onDone || null };
+    renderDialog();
+  }
+
+  function openNpcDialog(npc) {
+    const art = getArt();
+    const pSrc = (art.NPC_PORTRAITS && art.NPC_PORTRAITS[npc.portraitKey]) || (art.PORTRAITS && art.PORTRAITS[npc.portraitKey]) || '';
+    const title = npc.roleTitle ? (npc.name + '｜' + npc.roleTitle) : npc.name;
+    openDialog(title, npc.lines, pSrc);
+  }
+
+  function openChest(chest) {
+    if (!chest || chest.opened) return;
+    chest.opened = true;
+    if (state.openedChests.indexOf(chest.id) === -1) state.openedChests.push(chest.id);
+    const chestDef = listFromCollection(getContent().CHESTS).find(function (c) { return c.id === chest.id; });
+    const bonusCoins = Number((chestDef && chestDef.coins) || chest.coins || 35);
+    const healHp = Number((chestDef && chestDef.healHp) || 40);
+    const title = (chestDef && (chestDef.title || chestDef.name)) || '✨ 發現勇者寶箱！';
+    const msg = (chestDef && chestDef.message) || ('在繞路秘境中發現知識寶箱！獲得 +' + bonusCoins + ' 知識金幣，並恢復 ' + (healHp / 20) + ' 顆愛心！');
+    state.coins += bonusCoins;
+    state.hp = Math.min(getMaxHp(), state.hp + healHp);
+    AudioEngine.playVictory();
+    updateHud();
+    saveProgress(true);
+    openDialog(title, [msg]);
+  }
+
+  function renderDialog() {
+    const overlay = document.getElementById('dialogOverlay');
+    if (!state.dialog) { overlay.classList.add('hidden'); return; }
+    overlay.classList.remove('hidden');
+    const d = state.dialog;
+    document.getElementById('dialogSpeaker').textContent = d.speaker;
+    document.getElementById('dialogText').textContent = d.pages[d.idx] || '';
+    document.getElementById('dialogPageBadge').textContent = (d.idx + 1) + ' / ' + d.pages.length;
+    const pWrap = document.getElementById('dialogPortraitWrap');
+    const pImg = document.getElementById('dialogPortraitImg');
+    if (d.portraitSrc) {
+      pWrap.classList.remove('hidden');
+      pImg.src = d.portraitSrc;
+    } else {
+      pWrap.classList.add('hidden');
+    }
+  }
+
+  function advanceDialog() {
+    if (!state.dialog) return;
+    AudioEngine.playCursor();
+    if (state.dialog.idx + 1 < state.dialog.pages.length) {
+      state.dialog.idx += 1;
+      renderDialog();
+      return;
+    }
+    const cb = state.dialog.onDone;
+    state.dialog = null;
+    renderDialog();
+    blurActiveControl();
+    if (typeof cb === 'function') cb();
+  }
+
+  /* ---------- 隨機權重抽題器 & 暫停答題增傷（QUIZ_FREEZE） ---------- */
+  function getQuestionWeight(q) {
+    const st = state.questionStats[q.id];
+    if (!st || !st.seen) return 3;
+    if (st.wrong > 0 && st.streak < 2) return 4;
+    if (st.streak >= 2) return 0.2;
+    return 1;
+  }
+
+  function pickWeightedQuestion(zoneId, preferWrong) {
+    const all = window.U3_QUESTIONS || [];
+    if (!all.length) return null;
+    const zOrder = window.U3_MAPS.ZONE_ORDER;
+    const curIdx = Math.max(0, zOrder.indexOf(zoneId));
+    const unlockedZones = zOrder.slice(0, curIdx + 1);
+    const curZoneQs = all.filter(function (q) { return q.zoneId === zoneId; });
+    const prevWrongQs = all.filter(function (q) {
+      const st = state.questionStats[q.id];
+      return unlockedZones.indexOf(q.zoneId) !== -1 && q.zoneId !== zoneId && st && st.wrong > 0 && st.streak < 2;
+    });
+
+    if (preferWrong) {
+      const localWrongs = curZoneQs.filter(function (q) {
+        const st = state.questionStats[q.id];
+        return st && st.wrong > 0 && st.streak < 2 && state.recentQIds.indexOf(q.id) === -1;
+      });
+      if (localWrongs.length) return localWrongs[Math.floor(Math.random() * localWrongs.length)];
+    }
+
+    const pool = (prevWrongQs.length > 0 && Math.random() < 0.3) ? prevWrongQs : curZoneQs;
+    let filtered = pool.filter(function (q) { return state.recentQIds.indexOf(q.id) === -1; });
+    if (!filtered.length) filtered = curZoneQs.length ? curZoneQs : all;
+
+    let totalW = 0;
+    const weights = filtered.map(function (q) { const w = getQuestionWeight(q); totalW += w; return w; });
+    let r = Math.random() * totalW;
+    for (let i = 0; i < filtered.length; i += 1) {
+      r -= weights[i];
+      if (r <= 0) return filtered[i];
+    }
+    return filtered[filtered.length - 1];
+  }
+
+  function shuffleArray(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  function verifyAnswerWithHash(q, optText) {
+    return typeof window.u3HashAnswer === 'function' && window.u3HashAnswer(q.id, optText) === q.answerHash;
+  }
+
+  function findCorrectOptionText(q) {
+    if (!q || !Array.isArray(q.options)) return '';
+    return q.options.find(function (opt) { return verifyAnswerWithHash(q, opt); }) || '';
+  }
+
+  let battleTimerInterval = null;
+
+  function triggerQuizFreezeForMonster(monObj) {
+    if (!monObj || monObj.defeated) return;
+
+    if (monObj.isBoss && !window.U3_TEST_MODE) {
+      const zDef = getZoneDef(state.zoneId);
+      const req = Number(zDef.requiredLandmarks || 2);
+      const cur = getZoneReadCount(state.zoneId);
+      if (cur < req) {
+        openDialog(monObj.def.name, [
+          '🔒 結界守護中！你必須先點擊閱讀本區至少 ' + req + ' 座課本知識地標（目前 ' + cur + ' / ' + req + '），才能揮劍破除「' + monObj.def.name + '」的防護！'
+        ]);
+        return;
+      }
+    }
+
+    // 殘血 <= 15 HP 直接物理補刀擊殺，不再跳題
+    if (!monObj.isBoss && monObj.hp <= 15) {
+      applyDamageAndKnockbackToMonster(monObj, monObj.hp, false, '🗡️ 補刀擊破！');
+      return;
+    }
+
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    state.keysDown = {};
+    state.projectiles = [];
+    clearEnemyAttacks();
+    AudioEngine.bgmMode = 'battle';
+
+    const q = pickWeightedQuestion(state.zoneId, monObj.isWanted);
+    if (q) {
+      state.recentQIds.push(q.id);
+      if (state.recentQIds.length > 5) state.recentQIds.shift();
+    }
+
+    state.battle = {
+      monObj: monObj,
+      phase: 'quiz',
+      q: q,
+      shuffledOpts: q ? shuffleArray(q.options || []) : [],
+      eliminatedIdx: [],
+      usedMagnifier: false,
+      shieldReady: hasEquippedSkill('block_wrong_once') || hasEquippedSkill('block_one_mistake') || hasEquippedSkill('wing_shield_heal') || state.equipped.offhand === 'eq_off_shield' || state.equipped.offhand === 'eq_off_wing_shield',
+      quizStartMs: Date.now(),
+      feedback: null,
+      continueUnlockAt: 0
+    };
+    renderBattleOverlay();
+  }
+
+  function updateSpeedMeterUI() {
+    const b = state.battle;
+    if (!b || b.phase !== 'quiz') return;
+    const elapsed = Date.now() - b.quizStartMs;
+    const fill = document.getElementById('speedMeterFill');
+    const label = document.getElementById('speedMeterLabel');
+    const optBtns = document.querySelectorAll('.dq-option-btn[data-opt-idx]');
+    const focusBonus = getFocusBonusMs();
+    const critLimit = CRIT_BASE_MS + focusBonus;
+    const fastLimit = FAST_BASE_MS + focusBonus;
+
+    if (elapsed < BUFFER_BASE_MS) {
+      const leftSec = ((BUFFER_BASE_MS - elapsed) / 1000).toFixed(1);
+      if (label) { label.className = 'speed-meter-label is-buffer'; label.textContent = '⏳ 讀題緩衝中 ' + leftSec + 's'; }
+      if (fill) { fill.className = 'speed-meter-fill is-buffer'; fill.style.width = '100%'; }
+      optBtns.forEach(function (btn) { btn.classList.add('is-locked-buffer'); });
+    } else {
+      optBtns.forEach(function (btn) { btn.classList.remove('is-locked-buffer'); });
+      if (elapsed <= critLimit) {
+        const pct = Math.max(15, Math.round((1 - (elapsed - BUFFER_BASE_MS) / Math.max(1, critLimit - BUFFER_BASE_MS)) * 100));
+        if (label) { label.className = 'speed-meter-label is-crit'; label.textContent = '⚡ 極速魔法斬擊波（傷害 ×2.2）'; }
+        if (fill) { fill.className = 'speed-meter-fill is-crit'; fill.style.width = pct + '%'; }
+      } else if (elapsed <= fastLimit) {
+        const pct = Math.max(15, Math.round((1 - (elapsed - critLimit) / Math.max(1, fastLimit - critLimit)) * 100));
+        if (label) { label.className = 'speed-meter-label is-fast'; label.textContent = '⚔️ 流暢斬擊（傷害 ×1.4）'; }
+        if (fill) { fill.className = 'speed-meter-fill is-fast'; fill.style.width = pct + '%'; }
+      } else {
+        if (label) { label.className = 'speed-meter-label is-steady'; label.textContent = '🌿 沉穩斬擊（傷害 ×1.2）'; }
+        if (fill) { fill.className = 'speed-meter-fill is-steady'; fill.style.width = '100%'; }
+      }
+    }
+  }
+
+  function spawnFloatText(wx, wy, text, color) {
+    state.floatTexts.push({ x: wx, y: wy, text: text, color: color || '#FFFFFF', until: performance.now() + 1100 });
+  }
+
+  function spawnDrop(wx, wy, kind, value) {
+    const angle = Math.random() * Math.PI * 2;
+    state.drops.push({
+      x: wx + Math.cos(angle) * 0.25,
+      y: wy + Math.sin(angle) * 0.25,
+      kind: kind,
+      value: value,
+      bornMs: performance.now(),
+      expiresAt: performance.now() + 18000
+    });
+  }
+
+  function applyDamageAndKnockbackToMonster(monObj, dmg, isCrit, label) {
+    const now = performance.now();
+    monObj.hp = Math.max(0, monObj.hp - dmg);
+    monObj.flashUntil = now + 260;
+    if (monObj.iceSlowPending) {
+      monObj.slowUntil = now + 3000;
+      monObj.iceSlowPending = false;
+    }
+
+    // 計算離玩家的擊退向量
+    const dx = monObj.x - state.px;
+    const dy = monObj.y - state.py;
+    const dist = Math.hypot(dx, dy) || 1;
+    monObj.knockVx = (dx / dist) * (isCrit ? 6.5 : 4.5);
+    monObj.knockVy = (dy / dist) * (isCrit ? 6.5 : 4.5);
+    monObj.knockUntil = now + 240;
+
+    AudioEngine.playHit(isCrit);
+    spawnFloatText(monObj.x, monObj.y - 0.5, (label ? label + ' ' : '') + '-' + dmg, isCrit ? '#FACC15' : '#4CD97B');
+
+    if (monObj.hp > 0 && isFinalDragonMonster(monObj) && monObj.hp <= monObj.maxHp * 0.5 && !monObj.enraged) {
+      monObj.enraged = true;
+      showToast('🔥 失衡科技巨龍進入狂暴狀態！龍焰噴射加速！');
+    }
+
+    if (monObj.hp <= 0) {
+      monObj.defeated = true;
+      AudioEngine.playVictory();
+      const zDef = getZoneDef(state.zoneId);
+      const softCap = Number(zDef.softCapLv || 10);
+      let expGain = Number(monObj.def.exp || (monObj.noQuiz ? 5 : 30));
+      if (monObj.noQuiz) {
+        if (state.level >= softCap) expGain = 1;
+      } else if (!monObj.isBoss && state.level >= softCap) {
+        expGain = Math.max(1, Math.round(expGain * 0.15));
+      }
+      const coinBase = Number(monObj.def.coins || (monObj.noQuiz ? 4 : 18)) * (monObj.isWanted ? 2 : 1);
+      const coinGain = Math.round(coinBase * getCoinMultiplier());
+
+      state.exp += expGain;
+      while (state.exp >= getExpToNext(state.level)) {
+        state.exp -= getExpToNext(state.level);
+        state.level += 1;
+        state.hp = getMaxHp();
+        showToast('🎉 升級 Lv.' + state.level + '！（愛心全滿）');
+      }
+
+      if (monObj.isBoss && state.defeatedBosses.indexOf(monObj.def.id) === -1) {
+        state.defeatedBosses.push(monObj.def.id);
+        if (state.zoneId === 'zone_5_future' || monObj.def.id === 'boss_tech_dragon') {
+          showToast('👑 擊敗最終魔王「' + monObj.def.name + '」！獲得限定【黑龍套裝】，第四單元傳送門開啟！');
+        } else {
+          showToast('👑 擊敗「' + monObj.def.name + '」！通往下一區傳送門已開啟！');
+        }
+      }
+      const isZone5FinalKill = monObj.isBoss && (state.zoneId === 'zone_5_future' || monObj.def.id === 'boss_tech_dragon');
+      if (isZone5FinalKill) grantDragonSetRewards();
+
+      // 在地圖噴出金幣與愛心掉落物（硬派版：一般怪/免答題怪僅 15% 掉半心，Boss 掉滿心）
+      spawnDrop(monObj.x, monObj.y, 'coin', coinGain);
+      const heartDropChance = monObj.isBoss ? 1.0 : 0.15;
+      if (Math.random() < heartDropChance) {
+        spawnDrop(monObj.x + 0.3, monObj.y - 0.2, monObj.isBoss ? 'heart_full' : 'heart_half', monObj.isBoss ? 20 : 10);
+      }
+      if (hasEquippedSkill('wing_shield_heal') || state.equipped.offhand === 'eq_off_wing_shield') {
+        state.hp = Math.min(getMaxHp(), state.hp + 10);
+        spawnFloatText(state.px, state.py - 0.85, '🪽 +10 ❤️', '#F472B6');
+      }
+      spawnFloatText(monObj.x, monObj.y - 0.9, '+' + expGain + ' EXP', '#38BDF8');
+      updateHud();
+      saveProgress(!!monObj.isBoss);
+      if (isZone5FinalKill) {
+        openUnit4PortalOverlay();
+      }
+    }
+  }
+
+  function handleBattleAnswer(optIdx) {
+    const b = state.battle;
+    if (!b || b.phase !== 'quiz') return;
+    const elapsed = Date.now() - b.quizStartMs;
+    if (elapsed < BUFFER_BASE_MS) {
+      showToast('⏳ 請先讀完題目再揮斬喔！');
+      return;
+    }
+
+    const q = b.q;
+    const chosenText = b.shuffledOpts[optIdx];
+    const isCorrect = verifyAnswerWithHash(q, chosenText);
+
+    state.totalAnswered += 1;
+    const st = state.questionStats[q.id] || { seen: 0, wrong: 0, streak: 0 };
+    st.seen += 1;
+
+    if (isCorrect) {
+      state.totalCorrect += 1;
+      state.correctStreak += 1;
+      state.magic = Math.min(100, state.magic + 25);
+      st.streak += 1;
+      state.questionStats[q.id] = st;
+
+      const focusBonus = getFocusBonusMs();
+      const critLimit = CRIT_BASE_MS + focusBonus;
+      const fastLimit = FAST_BASE_MS + focusBonus;
+      let mul = 1.2;
+      let isCrit = false;
+      let tag = '⚔️ 沉穩斬';
+      if (elapsed <= critLimit) { mul = 2.2; isCrit = true; tag = '⚡ 魔法斬!'; }
+      else if (elapsed <= fastLimit) { mul = 1.4; tag = '⚔️ 流暢斬!'; }
+
+      const dmg = Math.round(getBaseAtk() * mul);
+
+      if ((hasEquippedSkill('streak_heal') || state.equipped.aura === 'eq_aura_drone') && state.correctStreak > 0 && state.correctStreak % 5 === 0) {
+        state.hp = Math.min(getMaxHp(), state.hp + 20);
+        showToast('🛸 斷聯無人機發動：連對 5 題回復 1 顆愛心！');
+      }
+
+      const mon = b.monObj;
+      state.battle = null;
+      renderBattleOverlay();
+      if (isCrit) {
+        const vp = document.querySelector('.game-viewport');
+        if (vp) { vp.classList.remove('is-shaking'); void vp.offsetWidth; vp.classList.add('is-shaking'); }
+      }
+      applyDamageAndKnockbackToMonster(mon, dmg, isCrit, tag);
+      if (mon && mon.isBoss && mon.hp > 0) {
+        showToast('⚔️ Boss 還剩 ' + Math.ceil(mon.hp) + ' HP！繼續攻擊或再進戰挑戰！');
+      }
+      updateHud();
+      saveProgress(false);
+    } else {
+      state.correctStreak = 0;
+      st.wrong += 1;
+      st.streak = 0;
+      state.questionStats[q.id] = st;
+      AudioEngine.playWrong();
+
+      let monDmg = getWrongAnswerDamage(b.monObj);
+      let shieldMsg = '';
+      if (b.shieldReady) {
+        b.shieldReady = false;
+        monDmg = 0;
+        shieldMsg = '🛡️ 【雙重驗證六角護盾】成功擋下反擊！';
+      } else {
+        state.hp = Math.max(0, state.hp - monDmg);
+      }
+
+      const correctText = findCorrectOptionText(q);
+      const lmRef = q.landmarkId ? state.zoneLandmarks.find(function (l) { return l.id === q.landmarkId; }) : null;
+      const hintRef = lmRef ? '（💡 可點擊「' + lmRef.title + '」複習）' : '';
+
+      b.phase = state.hp <= 0 ? 'defeat' : 'feedback';
+      b.continueUnlockAt = Date.now() + 1500;
+      b.feedback = {
+        monDmg: monDmg,
+        shieldMsg: shieldMsg,
+        correctText: correctText,
+        explanation: (q.explanation || '請再複習一下這題的重點喔！') + hintRef
+      };
+      updateHud();
+      saveProgress(false);
+      renderBattleOverlay();
+    }
+  }
+
+  function renderBattleOverlay() {
+    const ov = document.getElementById('battleOverlay');
+    if (!ov) return;
+    if (!state.battle) {
+      clearInterval(battleTimerInterval);
+      battleTimerInterval = null;
+      ov.classList.add('hidden');
+      ov.innerHTML = '';
+      AudioEngine.bgmMode = 'explore';
+      return;
+    }
+
+    ov.classList.remove('hidden');
+    const b = state.battle;
+    const m = b.monObj.def;
+
+    if (b.phase === 'quiz') {
+      if (!battleTimerInterval) battleTimerInterval = setInterval(updateSpeedMeterUI, 80);
+    } else if (battleTimerInterval) {
+      clearInterval(battleTimerInterval);
+      battleTimerInterval = null;
+    }
+
+    let bodyHtml = '';
+    if (b.phase === 'quiz' && b.q) {
+      const q = b.q;
+      const showTags = hasEquippedSkill('preview_tag') || state.equipped.head === 'eq_head_ar';
+      const hasMag = (hasEquippedSkill('remove_wrong_opt') || state.equipped.weapon === 'eq_wpn_magnifier') && !b.usedMagnifier && b.shuffledOpts.length >= 4;
+
+      const optsHtml = b.shuffledOpts.map(function (optText, idx) {
+        const letter = ['A', 'B', 'C', 'D'][idx] || String(idx + 1);
+        const elim = b.eliminatedIdx.indexOf(idx) !== -1;
+        return '<button type="button" class="dq-option-btn is-locked-buffer" data-opt-idx="' + idx + '"' + (elim ? ' disabled style="opacity:0.32;text-decoration:line-through;"' : '') + '>' +
+          '<strong>' + letter + '.</strong> <span>' + escapeHtml(optText) + '</span></button>';
+      }).join('');
+
+      bodyHtml = '<div class="battle-quiz-panel dq-window">' +
+        '<div class="speed-meter-wrap">' +
+          '<div class="speed-meter-head"><span>⚔️ 劍氣聚氣中（讀題保護 2.5s）</span><span class="speed-meter-label is-buffer" id="speedMeterLabel">⏳ 讀題緩衝中</span></div>' +
+          '<div class="speed-meter-track"><div class="speed-meter-fill is-buffer" id="speedMeterFill" style="width:100%;"></div></div>' +
+        '</div>' +
+        '<div class="quiz-tools-row">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            (showTags ? '<span class="quiz-mini-chip">🕶️ AR預覽：' + escapeHtml(q.difficulty || '中') + ' · ' + escapeHtml(q.source || '課本') + '</span>' : '') +
+            (b.monObj.isWanted ? '<span class="quiz-mini-chip" style="border-color:#E04F3E;color:#FECACA;">⚠️ 通緝錯題雙倍金幣</span>' : '') +
+          '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            '<button type="button" class="quiz-toggle-btn" id="battleTtsBtn">🔊 朗讀題目</button>' +
+            '<button type="button" class="quiz-toggle-btn ' + (state.slowReadMode ? 'is-on' : '') + '" id="slowReadToggleBtn">🐢 慢讀+2s：' + (state.slowReadMode ? '開' : '關') + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="quiz-question">' + escapeHtml(q.stem) + '</div>' +
+        '<div class="quiz-options">' + optsHtml + '</div>' +
+        '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+          '<button type="button" class="dq-btn" id="battleFleeBtn">🏃 收劍拉開距離</button>' +
+          (hasMag ? '<button type="button" class="dq-btn dq-btn-gold" id="useMagnifierBtn">🔍 放大鏡（刪2錯項）</button>' : '') +
+        '</div>' +
+      '</div>';
+    } else if (b.phase === 'feedback' && b.feedback) {
+      const fb = b.feedback;
+      const locked = Date.now() < b.continueUnlockAt;
+      const heartsVal = (fb.monDmg || 0) / 20;
+      const heartsLabel = Number.isInteger(heartsVal) ? String(heartsVal) : heartsVal.toFixed(1);
+      const dmgMsg = fb.shieldMsg ? escapeHtml(fb.shieldMsg) : ('受重創反擊扣 ' + heartsLabel + ' 顆愛心（-' + fb.monDmg + ' HP）！');
+      bodyHtml = '<div class="battle-quiz-panel dq-window">' +
+        '<div class="wrong-hint-banner">💥 劍氣彈開！' + dmgMsg + ' 正確答案：' + escapeHtml(fb.correctText) + '</div>' +
+        '<div class="explanation-box"><strong>📌 課本觀念解析：</strong>' + escapeHtml(fb.explanation) + '</div>' +
+        '<div style="display:flex;justify-content:flex-end;">' +
+          '<button type="button" class="dq-btn dq-btn-primary" id="battleContinueBtn"' + (locked ? ' disabled' : '') + '>' + (locked ? '⏳ 請先看解析 1.5s…' : '▶ 記住了，回到地圖') + '</button>' +
+        '</div>' +
+      '</div>';
+      if (locked) {
+        setTimeout(function () {
+          const btn = document.getElementById('battleContinueBtn');
+          if (btn) { btn.disabled = false; btn.textContent = '▶ 記住了，回到地圖'; }
+        }, Math.max(50, b.continueUnlockAt - Date.now()));
+      }
+    } else if (b.phase === 'defeat') {
+      bodyHtml = '<div class="battle-quiz-panel dq-window">' +
+        '<div style="font-weight:800;font-size:1.08rem;color:var(--dq-danger);">💫 愛心歸零…暫時退回分區起點休息！</div>' +
+        '<div>金幣、等級、裝備與已讀知識地標皆完整保留，先點擊發電廠或草叢愛心補給後再戰！</div>' +
+        '<div style="display:flex;justify-content:flex-end;"><button type="button" class="dq-btn dq-btn-primary" id="battleDefeatReviveBtn">🏥 滿心復活回起點</button></div>' +
+      '</div>';
+    }
+
+    const isFinalDragon = isFinalDragonMonster(b.monObj);
+    const art = getArt();
+    const monKey = m && (m.spriteKey || m.id);
+    const monImgSrc = monKey ? ((art.MONSTER_PORTRAITS && art.MONSTER_PORTRAITS[monKey]) || (art.MONSTER_SPRITES && art.MONSTER_SPRITES[monKey]) || '') : '';
+
+    ov.innerHTML =
+      '<div class="monster-stage' + (isFinalDragon ? ' is-final-dragon' : '') + '">' +
+        (monImgSrc ? '<img class="monster-canvas" src="' + escapeHtml(monImgSrc) + '" alt="' + escapeHtml(m.name || '') + '">' : '') +
+        '<div class="monster-stage-meta">' +
+          '<div class="monster-header">' +
+            '<span class="monster-name">' + (b.monObj.isBoss ? '👑 ' : '') + escapeHtml(m.name) + '</span>' +
+            '<span class="zone-pill">HP ' + b.monObj.hp + ' / ' + b.monObj.maxHp + '</span>' +
+          '</div>' +
+          '<div class="monster-hp-bar"><div class="monster-hp-fill" style="width:' + Math.max(0, Math.round((b.monObj.hp / b.monObj.maxHp) * 100)) + '%;"></div></div>' +
+        '</div>' +
+      '</div>' +
+      bodyHtml;
+
+    if (b.phase === 'quiz') updateSpeedMeterUI();
+  }
+
+  /* ---------- 共用彈窗（裝備商店、知識圖鑑、傳送門、存檔碼、教師儀表板） ---------- */
+  function openModal(type) {
+    state.modalType = type;
+    const bd = document.getElementById('modalBackdrop');
+    if (bd) bd.classList.remove('hidden');
+    renderModal();
+  }
+
+  function closeModal() {
+    state.modalType = null;
+    const bd = document.getElementById('modalBackdrop');
+    if (bd) bd.classList.add('hidden');
+    blurActiveControl();
+  }
+
+  function renderModal() {
+    const content = document.getElementById('modalContent');
+    if (!content || !state.modalType) return;
+
+    if (state.modalType === 'equip') {
+      const SLOT_LABELS = { weapon: '武器', head: '頭部', offhand: '盾牌', cape: '披風', aura: '光環' };
+      const eqs = getEquipList();
+      const cardsHtml = eqs.map(function (eq) {
+        const owned = state.inventory.indexOf(eq.id) !== -1;
+        const equipped = state.equipped[eq.slot] === eq.id;
+        const art = getArt();
+        const iconSrc = (art.EQUIP_ICONS && art.EQUIP_ICONS[eq.id]) || (art.EQUIP_LAYERS && art.EQUIP_LAYERS[eq.id] ? art.EQUIP_LAYERS[eq.id].down : '');
+        const slotName = SLOT_LABELS[eq.slot] || eq.slot;
+        return '<div class="equip-card ' + (equipped ? 'is-equipped' : '') + '">' +
+          '<div class="equip-card-head">' +
+            '<div class="equip-icon-box">' + (iconSrc ? '<img src="' + escapeHtml(iconSrc) + '" alt="">' : '🛡️') + '</div>' +
+            '<div><div style="font-weight:800;color:var(--dq-gold-bright);">' + escapeHtml(eq.name) + '<span class="equip-slot-tag">' + escapeHtml(slotName) + '</span></div>' +
+            '<div style="font-size:0.75rem;color:#BAE6FD;">' + escapeHtml(eq.eduConcept || slotName) + '</div></div>' +
+          '</div>' +
+          '<div style="font-size:0.82rem;color:rgba(248,246,238,0.88);">' + escapeHtml(eq.desc) + '</div>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;">' +
+            '<span style="font-size:0.78rem;color:' + (!owned && eq.bossDropOnly ? '#FCA5A5' : '#FDE68A') + ';">' +
+              (owned ? '✅ 已擁有' : (eq.bossDropOnly ? '🔒 僅限擊敗「失衡科技巨龍」掉落（商店買不到）' : ('🪙 ' + eq.price + ' 金幣'))) +
+            '</span>' +
+            (equipped
+              ? '<button type="button" class="dq-btn" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-unequip-id="' + escapeHtml(eq.id) + '">卸下</button>'
+              : (owned
+                ? '<button type="button" class="dq-btn dq-btn-primary" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-equip-id="' + escapeHtml(eq.id) + '">裝備穿戴</button>'
+                : (eq.bossDropOnly
+                  ? ''
+                  : '<button type="button" class="dq-btn dq-btn-gold" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-buy-id="' + escapeHtml(eq.id) + '"' + (state.coins < eq.price ? ' disabled' : '') + '>購買</button>'))) +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      const art = getArt();
+      const activeHeroId = (state.heroBuild && state.heroBuild.heroId) || 'zhen';
+      const heroSwitchHtml = '<div class="hero-switch-section">' +
+        '<div class="hero-switch-heading"><span>⚔️ 切換出戰勇者（3 位角色隨時替換，保留全部裝備與進度）</span></div>' +
+        '<div class="hero-switch-grid">' +
+          getHeroList().map(function (h) {
+            const isCur = h.id === activeHeroId;
+            const pSrc = (art.PORTRAITS && art.PORTRAITS[h.id]) || '';
+            return '<div class="hero-switch-card ' + (isCur ? 'is-active' : '') + '">' +
+              '<div class="hero-switch-avatar">' + (pSrc ? '<img src="' + escapeHtml(pSrc) + '" alt="' + escapeHtml(h.fullName || h.name) + '">' : '🧑') + '</div>' +
+              '<div class="hero-switch-name">' + escapeHtml(h.fullName || h.name) + '</div>' +
+              '<div class="hero-switch-role">' + escapeHtml(h.archetype || h.title || '') + '</div>' +
+              (isCur
+                ? '<span class="hero-switch-status">✅ 目前出戰</span>'
+                : '<button type="button" class="dq-btn dq-btn-primary hero-switch-btn" data-switch-hero-id="' + escapeHtml(h.id) + '">🔄 切換出戰</button>') +
+            '</div>';
+          }).join('') +
+        '</div>' +
+      '</div>';
+
+      content.innerHTML =
+        '<div class="modal-header"><h2 class="dq-window-title">🎒 科技裝備商店與紙娃娃換裝</h2><button type="button" class="dq-btn" id="modalCloseBtn">✕ 關閉</button></div>' +
+        heroSwitchHtml +
+        '<div class="shop-layout">' +
+          '<div class="paperdoll-preview-card">' +
+            '<canvas id="shopPreviewCanvas" class="paperdoll-preview-canvas" width="192" height="192"></canvas>' +
+            '<div style="font-weight:800;color:var(--dq-gold-bright);">' + escapeHtml(getHeroDef(activeHeroId).name) + ' · Lv.' + state.level + '</div>' +
+            '<div style="font-size:0.82rem;">🪙 金幣：<strong>' + state.coins + '</strong><br>⚔️ 基礎攻擊：<strong>' + getBaseAtk() + '</strong></div>' +
+          '</div>' +
+          '<div class="equip-grid">' + cardsHtml + '</div>' +
+        '</div>';
+
+      const prev = document.getElementById('shopPreviewCanvas');
+      if (prev && state.composedHero.down) prev.getContext('2d').drawImage(state.composedHero.down, 0, 0, 192, 192);
+      return;
+    }
+
+    if (state.modalType === 'codex') {
+      const lms = listFromCollection(getContent().LANDMARKS);
+      const wrongQs = (window.U3_QUESTIONS || []).filter(function (q) {
+        const st = state.questionStats[q.id];
+        return st && st.wrong > 0 && st.streak < 2;
+      });
+      const tabLm = '<div class="codex-grid">' + lms.map(function (lm) {
+        const read = !!state.readLandmarks[lm.id];
+        return '<div class="codex-card ' + (read ? 'is-captured' : 'is-locked') + '">' +
+          '<div style="font-weight:800;color:' + (read ? 'var(--dq-gold-bright)' : '#94A3B8') + ';">' + (read ? '✅ ' : '🔒 ') + escapeHtml(lm.title) + '</div>' +
+          '<div style="font-size:0.82rem;">' + (read ? escapeHtml(lm.summary) : '尚未在地圖點擊閱讀此課本設施。') + '</div>' +
+        '</div>';
+      }).join('') + '</div>';
+
+      const tabWrong = wrongQs.length
+        ? wrongQs.map(function (q) {
+            return '<div class="explanation-box" style="margin-bottom:8px;"><strong>❗ ' + escapeHtml(q.stem) + '</strong><br>正解：' + escapeHtml(findCorrectOptionText(q)) + '<br><span style="font-size:0.84rem;color:#FDE68A;">解析：' + escapeHtml(q.explanation) + '</span></div>';
+          }).join('')
+        : '<div style="padding:16px;text-align:center;color:var(--dq-success);font-weight:800;">🎉 太棒了！目前沒有待訂正錯題！</div>';
+
+      content.innerHTML =
+        '<div class="modal-header"><h2 class="dq-window-title">📖 課本知識圖鑑與錯題筆記</h2><button type="button" class="dq-btn" id="modalCloseBtn">✕ 關閉</button></div>' +
+        '<div class="notebook-tabs">' +
+          '<button type="button" class="dq-btn notebook-tab-btn ' + (state.modalTab === 'landmarks' ? 'is-active' : '') + '" data-codex-tab="landmarks">🏛️ 課本知識地標 (' + Object.keys(state.readLandmarks).length + '/' + lms.length + ')</button>' +
+          '<button type="button" class="dq-btn notebook-tab-btn ' + (state.modalTab === 'wrong' ? 'is-active' : '') + '" data-codex-tab="wrong">📝 待訂正錯題 (' + wrongQs.length + ')</button>' +
+          '<button type="button" class="dq-btn notebook-tab-btn" id="openSaveCodeInModalBtn">🔑 離線存檔碼</button>' +
+          '<button type="button" class="dq-btn notebook-tab-btn" id="returnHomeCodexBtn">🏠 返回主畫面</button>' +
+        '</div>' +
+        (state.modalTab === 'wrong' ? tabWrong : tabLm);
+      return;
+    }
+
+    if (state.modalType === 'warp') {
+      const zList = window.U3_MAPS.ZONE_ORDER;
+      const cards = zList.map(function (zid, idx) {
+        const zDef = getZoneDef(zid);
+        const prevBoss = idx === 0 ? true : state.defeatedBosses.indexOf(getZoneDef(zList[idx - 1]).bossId) !== -1;
+        const unlocked = !!window.U3_TEST_MODE || idx === 0 || prevBoss || zid === state.zoneId;
+        return '<div class="equip-card ' + (zid === state.zoneId ? 'is-equipped' : '') + '">' +
+          '<div style="font-weight:800;color:var(--dq-gold-bright);">' + (idx + 1) + '. ' + escapeHtml(zDef.name) + '</div>' +
+          '<div style="font-size:0.8rem;">建議等級上限 Lv.' + (zDef.softCapLv || 10) + '｜已讀地標 ' + getZoneReadCount(zid) + '/' + (zDef.requiredLandmarks || 2) + '</div>' +
+          '<button type="button" class="dq-btn ' + (unlocked ? 'dq-btn-primary' : '') + '" data-warp-zone="' + zid + '"' + (!unlocked ? ' disabled' : '') + '>' + (zid === state.zoneId ? '📍 目前所在區' : (unlocked ? '🚀 傳送至此區' : '🔒 需先擊敗前區 Boss')) + '</button>' +
+        '</div>';
+      }).join('');
+      content.innerHTML =
+        '<div class="modal-header"><h2 class="dq-window-title">🧭 分區快速傳送門（可隨時回頭刷怪複習）</h2><button type="button" class="dq-btn" id="modalCloseBtn">✕ 關閉</button></div>' +
+        '<div class="equip-grid">' + cards + '</div>';
+      return;
+    }
+
+    if (state.modalType === 'savecode') {
+      const code = state.started ? window.U3_SAVE.exportSaveCode(buildExportPayload()) : '';
+      content.innerHTML =
+        '<div class="modal-header"><h2 class="dq-window-title">🔑 離線存檔碼（無網路備援）</h2><button type="button" class="dq-btn" id="modalCloseBtn">✕ 關閉</button></div>' +
+        (code ? '<div style="margin-bottom:12px;"><div class="lobby-label">📤 複製你的專屬存檔碼：</div><textarea id="exportSaveText" class="dq-input" rows="3" readonly>' + escapeHtml(code) + '</textarea><button type="button" class="dq-btn dq-btn-gold" id="copySaveCodeBtn" style="margin-top:6px;">📋 一鍵複製存檔碼</button></div>' : '') +
+        '<div><div class="lobby-label">📥 貼上存檔碼還原進度：</div><textarea id="importSaveText" class="dq-input" rows="3" placeholder="貼上 U3SAVE1:..."></textarea><button type="button" class="dq-btn dq-btn-primary" id="doImportSaveBtn" style="margin-top:6px;">✅ 匯入並還原進度</button></div>';
+      return;
+    }
+
+    if (state.modalType === 'teacher') {
+      const teacherCc = (window.U3_SAVE && window.U3_SAVE.resolveClassCode(state.teacherClassCode || state.classCode)) || '607';
+      state.teacherClassCode = teacherCc;
+      content.innerHTML =
+        '<div class="modal-header"><h2 class="dq-window-title">👩‍🏫 ' + escapeHtml(teacherCc) + ' 班教師進度儀表板</h2><div style="display:flex;gap:8px;"><button type="button" class="dq-btn dq-btn-gold" id="exportCsvBtn">📥 匯出全班 CSV</button><button type="button" class="dq-btn" id="modalCloseBtn">✕ 關閉</button></div></div>' +
+        '<div class="teacher-filter-bar">' +
+          '<label for="teacherClassInput" style="font-weight:800;color:var(--dq-gold-bright);">🏫 查詢班級：</label>' +
+          '<input id="teacherClassInput" class="dq-input" type="text" maxlength="8" value="' + escapeHtml(teacherCc) + '" placeholder="如 607、601">' +
+          '<button type="button" class="dq-btn dq-btn-primary" id="teacherLoadClassBtn" style="min-height:38px;padding:6px 12px;">🔍 切換班級</button>' +
+        '</div>' +
+        '<div id="teacherDashBody" style="padding:12px;text-align:center;">⏳ 正在從 Firebase 載入 ' + escapeHtml(teacherCc) + ' 班進度…</div>';
+
+      window.U3_SAVE.loadAllStudentsOnce(teacherCc).then(function (students) {
+        const body = document.getElementById('teacherDashBody');
+        if (!body) return;
+        window.__U3_LAST_STUDENTS = students;
+        if (!students.length) { body.innerHTML = '<div style="padding:16px;">' + escapeHtml(teacherCc) + ' 班目前尚無學生存檔紀錄。</div>'; return; }
+        const rowsHtml = students.map(function (st) {
+          const p = st.progress || {};
+          const acc = p.totalAnswered > 0 ? Math.round((p.totalCorrect / p.totalAnswered) * 100) + '%' : '-';
+          return '<tr><td><strong>' + escapeHtml(st.displaySeat || st.seatNo) + '</strong></td>' +
+            '<td>' + escapeHtml(getHeroDef(st.heroBuild.heroId).name) + '</td>' +
+            '<td>Lv.' + (p.level || 1) + '</td>' +
+            '<td>' + escapeHtml(getZoneDef(p.zone).name) + '</td>' +
+            '<td>' + Object.keys(p.readLandmarks || {}).length + '</td>' +
+            '<td>' + (p.defeatedBosses || []).length + ' / 5</td>' +
+            '<td>' + acc + '</td></tr>';
+        }).join('');
+        body.innerHTML = '<div class="teacher-table-wrap"><table class="teacher-table"><thead><tr><th>座號</th><th>主角</th><th>等級</th><th>目前分區</th><th>已讀地標</th><th>Boss通關</th><th>答對率</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+      });
+    }
+  }
+
+  /* ---------- 即時更新（亞格位移動＋角落滑步＋巡邏怪＋磁吸掉落） ---------- */
+  function countBlockedCorners(nx, ny) {
+    const r = PLAYER_RADIUS;
+    const corners = [[nx - r, ny - r], [nx + r, ny - r], [nx - r, ny + r], [nx + r, ny + r]];
+    let blocked = 0;
+    for (let i = 0; i < corners.length; i += 1) {
+      const tx = Math.floor(corners[i][0] + 0.5);
+      const ty = Math.floor(corners[i][1] + 0.5);
+      if (!window.U3_MAPS.isTileWalkable(state.zoneId, tx, ty) ||
+          state.zoneProps.some(function (p) { return !p.cut && p.x === tx && p.y === ty; })) {
+        blocked += 1;
+      }
+    }
+    return blocked;
+  }
+
+  function isPosFreeForHero(nx, ny) {
+    return countBlockedCorners(nx, ny) === 0;
+  }
+
+  /** 舊存檔／草叢重疊卡死自癒：若起點被阻擋，自動吸附至最近可走空位 */
+  function ensureHeroUnstuck() {
+    if (!window.U3_MAPS) return;
+    if (isPosFreeForHero(state.px, state.py)) return;
+    const radii = [0.35, 0.7, 1.0, 1.5, 2.0, 2.5, 3.0];
+    for (let ri = 0; ri < radii.length; ri += 1) {
+      const rad = radii[ri];
+      for (let a = 0; a < 12; a += 1) {
+        const ang = (a / 12) * Math.PI * 2;
+        const cx = state.px + Math.cos(ang) * rad;
+        const cy = state.py + Math.sin(ang) * rad;
+        if (isPosFreeForHero(cx, cy)) {
+          state.px = cx;
+          state.py = cy;
+          return;
+        }
+      }
+    }
+    const zMap = window.U3_MAPS.getZoneMap(state.zoneId);
+    state.px = zMap.spawn.x;
+    state.py = zMap.spawn.y;
+  }
+
+  function canSlideOrStep(candX, candY, curBlocked) {
+    const nb = countBlockedCorners(candX, candY);
+    if (nb === 0) return true;
+    if (curBlocked > 0 && nb <= curBlocked) {
+      return window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(candX), Math.round(candY));
+    }
+    return false;
+  }
+
+  /** 未解鎖傳送門彈回安全格，避免對話框關閉後原地重複觸發卡死 */
+  function bounceHeroFromLockedPortal(zMap, portalX, portalY) {
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    state.keysDown = {};
+    state.tapNudge = null;
+    const candidates = [];
+    if (zMap && zMap.returnSpawn && Math.hypot(zMap.returnSpawn.x - portalX, zMap.returnSpawn.y - portalY) <= 2.2) {
+      candidates.push({ x: zMap.returnSpawn.x, y: zMap.returnSpawn.y });
+    }
+    const dirVec = {
+      up: { dx: 0, dy: -1 },
+      down: { dx: 0, dy: 1 },
+      left: { dx: -1, dy: 0 },
+      right: { dx: 1, dy: 0 }
+    }[state.dir] || { dx: 1, dy: 0 };
+    candidates.push({ x: portalX - dirVec.dx * 1.15, y: portalY - dirVec.dy * 1.15 });
+    candidates.push({ x: portalX - 1.15, y: portalY });
+    candidates.push({ x: portalX, y: portalY - 1.15 });
+    candidates.push({ x: portalX, y: portalY + 1.15 });
+    candidates.push({ x: portalX + 1.15, y: portalY });
+    if (zMap && zMap.spawn) candidates.push({ x: zMap.spawn.x, y: zMap.spawn.y });
+    for (let i = 0; i < candidates.length; i += 1) {
+      const c = candidates[i];
+      if (!window.U3_MAPS.getPortalAt(state.zoneId, Math.round(c.x), Math.round(c.y)) && isPosFreeForHero(c.x, c.y)) {
+        state.px = c.x;
+        state.py = c.y;
+        return;
+      }
+    }
+    ensureHeroUnstuck();
+  }
+
+  function pollGamepad() {
+    if (!navigator.getGamepads) return { x: 0, y: 0 };
+    let pads;
+    try { pads = navigator.getGamepads(); } catch (_e) { return { x: 0, y: 0 }; }
+    if (!pads) return { x: 0, y: 0 };
+    for (let i = 0; i < pads.length; i += 1) {
+      const gp = pads[i];
+      if (!gp) continue;
+      let gx = 0;
+      let gy = 0;
+      if (gp.axes && gp.axes.length >= 2) {
+        if (Math.abs(gp.axes[0]) > 0.25) gx = gp.axes[0];
+        if (Math.abs(gp.axes[1]) > 0.25) gy = gp.axes[1];
+      }
+      if (gp.buttons) {
+        if (gp.buttons[14] && gp.buttons[14].pressed) gx = -1;
+        if (gp.buttons[15] && gp.buttons[15].pressed) gx = 1;
+        if (gp.buttons[12] && gp.buttons[12].pressed) gy = -1;
+        if (gp.buttons[13] && gp.buttons[13].pressed) gy = 1;
+        const btnA = !!(gp.buttons[0] && gp.buttons[0].pressed);
+        if (btnA && !state.gamepadPrevA) handleActionA();
+        state.gamepadPrevA = btnA;
+      }
+      if (gx !== 0 || gy !== 0) return { x: gx, y: gy };
+    }
+    return { x: 0, y: 0 };
+  }
+
+  function syncOverlayGuards() {
+    const battleEl = document.getElementById('battleOverlay');
+    const dialogEl = document.getElementById('dialogOverlay');
+    const lmEl = document.getElementById('landmarkOverlay');
+    const modalEl = document.getElementById('modalBackdrop');
+    const introEl = document.getElementById('worldIntroOverlay');
+    const u4El = document.getElementById('unit4PortalOverlay');
+    if (state.battle && battleEl && battleEl.classList.contains('hidden')) state.battle = null;
+    if (state.dialog && dialogEl && dialogEl.classList.contains('hidden')) state.dialog = null;
+    if (state.activeLandmark && lmEl && lmEl.classList.contains('hidden')) state.activeLandmark = null;
+    if (state.modalType && modalEl && modalEl.classList.contains('hidden')) state.modalType = null;
+    if (state.worldIntroActive && introEl && introEl.classList.contains('hidden')) state.worldIntroActive = false;
+    if (state.unit4PortalOpen && u4El && u4El.classList.contains('hidden')) state.unit4PortalOpen = false;
+  }
+
+  function clearEnemyAttacks() {
+    state.enemyProjectiles = [];
+    state.enemyHazards = [];
+    if (Array.isArray(state.zoneMonsters)) {
+      state.zoneMonsters.forEach(function (m) {
+        m.aimWarnUntil = 0;
+        m.aimType = null;
+      });
+    }
+  }
+
+  function applyEnemyMapHit(dmg, pushAngle, ownerName, isBoss) {
+    const nowMs = performance.now();
+    if (nowMs <= state.invulnUntil) return false;
+    const hitDmg = Number(dmg || 20);
+    state.invulnUntil = nowMs + 900;
+    state.hp = Math.max(0, state.hp - hitDmg);
+    AudioEngine.playHurt();
+    spawnFloatText(state.px, state.py - 0.6, '-' + hitDmg + ' ❤️', '#EF4444');
+    if (typeof pushAngle === 'number' && !isNaN(pushAngle)) {
+      const pushX = state.px + Math.cos(pushAngle) * 0.42;
+      const pushY = state.py + Math.sin(pushAngle) * 0.42;
+      if (isPosFreeForHero(pushX, pushY)) { state.px = pushX; state.py = pushY; }
+    }
+    updateHud();
+    if (state.hp <= 0) {
+      state.battle = { monObj: { def: { name: ownerName || '敵方攻擊', isBoss: !!isBoss }, hp: 0, maxHp: 65, isBoss: !!isBoss }, phase: 'defeat' };
+      renderBattleOverlay();
+    }
+    return true;
+  }
+
+  function distPointToSegment(px, py, x0, y0, x1, y1) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6) return Math.hypot(px - x0, py - y0);
+    const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
+    return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+  }
+
+  function hasLineOfSight(x0, y0, x1, y1) {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(1, Math.ceil(dist / 0.3));
+    for (let i = 1; i < steps; i += 1) {
+      const t = i / steps;
+      const cx = x0 + (x1 - x0) * t;
+      const cy = y0 + (y1 - y0) * t;
+      const tx = Math.round(cx);
+      const ty = Math.round(cy);
+      if (!window.U3_MAPS.isTileWalkable(state.zoneId, tx, ty)) return false;
+      if (state.zoneProps.some(function (p) { return !p.cut && Math.hypot(p.x - cx, p.y - cy) <= 0.48; })) return false;
+    }
+    return true;
+  }
+
+  function hitMonsterByAttack(monObj, extraDmg) {
+    if (!monObj || monObj.defeated) return;
+    if (monObj.noQuiz) {
+      const dmg = getBaseAtk() + Number(extraDmg || 0);
+      applyDamageAndKnockbackToMonster(monObj, dmg, false, '⚔️');
+      return;
+    }
+    triggerQuizFreezeForMonster(monObj);
+  }
+
+  function updateWorld(dt, nowMs) {
+    syncOverlayGuards();
+    if (!state.started || state.worldIntroActive || state.unit4PortalOpen || state.battle || state.dialog || state.activeLandmark || state.modalType) return;
+    ensureHeroUnstuck();
+
+    // 1. 計算輸入向量（虛擬搖桿 + 短按推進 + 鍵盤方向鍵/WASD + 實體手把）
+    let ix = state.joyVec.x || 0;
+    let iy = state.joyVec.y || 0;
+    if (Math.hypot(ix, iy) < 0.05 && state.tapNudge && nowMs < state.tapNudge.until) {
+      ix = state.tapNudge.vx;
+      iy = state.tapNudge.vy;
+    }
+    const gpVec = pollGamepad();
+    ix += gpVec.x;
+    iy += gpVec.y;
+    if (state.keysDown.ArrowLeft || state.keysDown.KeyA) ix -= 1;
+    if (state.keysDown.ArrowRight || state.keysDown.KeyD) ix += 1;
+    if (state.keysDown.ArrowUp || state.keysDown.KeyW) iy -= 1;
+    if (state.keysDown.ArrowDown || state.keysDown.KeyS) iy += 1;
+
+    const mag = Math.hypot(ix, iy);
+    if (mag > 0.05) {
+      ix /= Math.max(1, mag);
+      iy /= Math.max(1, mag);
+      state.dir = Math.abs(ix) > Math.abs(iy) ? (ix > 0 ? 'right' : 'left') : (iy > 0 ? 'down' : 'up');
+      const step = getHeroMoveSpeed() * dt;
+      const curBlocked = countBlockedCorners(state.px, state.py);
+      let moved = false;
+
+      if (Math.abs(ix) > 0.01) {
+        const candX = state.px + ix * step;
+        if (canSlideOrStep(candX, state.py, curBlocked)) { state.px = candX; moved = true; }
+        else if (Math.abs(iy) < 0.25) {
+          if (canSlideOrStep(candX, state.py + 0.28, curBlocked)) state.py += step * 0.65;
+          else if (canSlideOrStep(candX, state.py - 0.28, curBlocked)) state.py -= step * 0.65;
+        }
+      }
+      if (Math.abs(iy) > 0.01) {
+        const candY = state.py + iy * step;
+        if (canSlideOrStep(state.px, candY, curBlocked)) { state.py = candY; moved = true; }
+        else if (Math.abs(ix) < 0.25) {
+          if (canSlideOrStep(state.px + 0.28, candY, curBlocked)) state.px += step * 0.65;
+          else if (canSlideOrStep(state.px - 0.28, candY, curBlocked)) state.px -= step * 0.65;
+        }
+      }
+      if (moved) {
+        state.walkDist += step;
+        // 淺水/草地水花漣漪
+        const curTile = window.U3_MAPS.getTileChar(state.zoneId, Math.round(state.px), Math.round(state.py));
+        if ((curTile === ',' || curTile === '=') && nowMs > state.rippleCooldown) {
+          state.rippleCooldown = nowMs + 260;
+          state.ripples.push({ x: state.px, y: state.py, bornMs: nowMs });
+        }
+      }
+    }
+
+    // 2. 傳送門檢查（含距離鎖存與彈離安全格防卡死）
+    if (state.lockedPortalLatch) {
+      const latch = state.lockedPortalLatch;
+      const zDefLatch = getZoneDef(state.zoneId);
+      const bossDefeatedNow = zDefLatch && state.defeatedBosses.indexOf(zDefLatch.bossId) !== -1;
+      if (latch.zoneId !== state.zoneId || bossDefeatedNow || Math.hypot(state.px - latch.x, state.py - latch.y) > 1.3) {
+        state.lockedPortalLatch = null;
+      }
+    }
+    if (Date.now() > state.stepProtectUntil) {
+      const portal = window.U3_MAPS.getPortalAt(state.zoneId, Math.round(state.px), Math.round(state.py));
+      if (portal) {
+        if (portal.direction === 'next' && portal.requiresBoss && !window.U3_TEST_MODE) {
+          const zDef = getZoneDef(state.zoneId);
+          if (state.defeatedBosses.indexOf(zDef.bossId) === -1) {
+            const zMapNow = window.U3_MAPS.getZoneMap(state.zoneId);
+            const ptx = (zMapNow.portals && zMapNow.portals.nextTrigger) ? zMapNow.portals.nextTrigger.x : Math.round(state.px);
+            const pty = (zMapNow.portals && zMapNow.portals.nextTrigger) ? zMapNow.portals.nextTrigger.y : Math.round(state.py);
+            const alreadyLatched = state.lockedPortalLatch && state.lockedPortalLatch.zoneId === state.zoneId && state.lockedPortalLatch.x === ptx && state.lockedPortalLatch.y === pty;
+            state.stepProtectUntil = Date.now() + 1200;
+            bounceHeroFromLockedPortal(zMapNow, ptx, pty);
+            if (!alreadyLatched) {
+              state.lockedPortalLatch = { zoneId: state.zoneId, x: ptx, y: pty };
+              openDialog('分區傳送門', ['🔒 須先擊敗本區守護 Boss 解除封印，才能前往下一張科技地圖！']);
+            }
+            return;
+          }
+        }
+        enterZone(portal.targetZone, portal.direction === 'prev' ? 'return' : 'next');
+        return;
+      }
+    }
+
+    // 2.6 第五區魔王擊敗後：第四單元傳送點碰觸開啟
+    if (isUnit4PortalUnlocked()) {
+      const distU4 = Math.hypot(state.px - UNIT4_PORTAL_POS.x, state.py - UNIT4_PORTAL_POS.y);
+      if (distU4 <= 0.72) {
+        if (!state.unit4PortalLatch) {
+          state.unit4PortalLatch = true;
+          openUnit4PortalOverlay();
+          return;
+        }
+      } else if (distU4 > 1.3) {
+        state.unit4PortalLatch = false;
+      }
+    }
+
+    // 3. 巡邏怪物移動與擦撞扣血（硬派強化：依 atk 扣血 + 最終巨龍半血狂暴噴射紅色龍焰）
+    state.zoneMonsters.forEach(function (m) {
+      if (m.defeated) return;
+      const isFinalDragon = isFinalDragonMonster(m);
+      if (isFinalDragon && m.hp <= m.maxHp * 0.5 && !m.enraged) {
+        m.enraged = true;
+        showToast('🔥 失衡科技巨龍進入狂暴狀態！龍焰噴射加速！');
+      }
+      if (nowMs < m.knockUntil) {
+        const nx = m.x + m.knockVx * dt;
+        const ny = m.y + m.knockVy * dt;
+        if (window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(nx), Math.round(ny))) { m.x = nx; m.y = ny; }
+      } else {
+        m.patrolAngle += dt * (m.isBoss ? (isFinalDragon && m.enraged ? 1.25 : 0.9) : 1.3);
+        const tx = m.spawnX + Math.cos(m.patrolAngle) * (m.patrolRadius * 0.55);
+        const ty = m.spawnY + Math.sin(m.patrolAngle * 0.8) * (m.patrolRadius * 0.45);
+        const dx = tx - m.x;
+        const dy = ty - m.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 0.05) {
+          const slowMul = (m.slowUntil && nowMs < m.slowUntil) ? 0.5 : 1.0;
+          const rageMul = (isFinalDragon && m.enraged) ? 1.35 : 1.0;
+          const spd = (m.isBoss ? 0.9 : 1.45) * rageMul * slowMul * dt;
+          const candX = m.x + (dx / d) * spd;
+          const candY = m.y + (dy / d) * spd;
+          if (window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(candX), Math.round(candY))) {
+            m.x = candX;
+            m.y = candY;
+          }
+        }
+      }
+
+      // 弓箭哥布林遠距射箭 AI（0.5s 預警 + 3.0s 冷卻 + 遮蔽偵測）
+      if (m.noQuiz && m.isRanged && nowMs >= m.knockUntil) {
+        if (m.aimWarnUntil > 0) {
+          if (nowMs >= m.aimWarnUntil) {
+            m.aimWarnUntil = 0;
+            m.shootCooldownUntil = nowMs + 3000;
+            state.enemyProjectiles.push({
+              kind: 'arrow',
+              ownerName: (m.def && m.def.name) || '箭手小哥布林',
+              isBoss: false,
+              dmg: getMapContactDamage(m),
+              x: m.x + Math.cos(m.aimAngle) * 0.45,
+              y: m.y + Math.sin(m.aimAngle) * 0.45,
+              vx: Math.cos(m.aimAngle) * 5.8,
+              vy: Math.sin(m.aimAngle) * 5.8,
+              angle: m.aimAngle,
+              distLeft: 6.5,
+              bornMs: nowMs
+            });
+          }
+        } else if (nowMs >= (m.shootCooldownUntil || 0)) {
+          const dToHero = Math.hypot(state.px - m.x, state.py - m.y);
+          if (dToHero <= 6.5 && dToHero >= 1.1 && hasLineOfSight(m.x, m.y, state.px, state.py)) {
+            m.aimWarnUntil = nowMs + 500;
+            m.aimAngle = Math.atan2(state.py - m.y, state.px - m.x);
+          }
+        }
+      }
+
+      // 前四關守關魔王「酷霸式」全圖專屬主動干擾攻擊（魔王存活且玩家離開左側安全區 state.px > 4）
+      if (m.isBoss && !isFinalDragon && nowMs >= m.knockUntil) {
+        const bossId = m.def && m.def.id;
+        if (state.px <= 4) {
+          m.aimWarnUntil = 0;
+          m.aimType = null;
+        } else if (m.aimWarnUntil > 0) {
+          if (nowMs >= m.aimWarnUntil) {
+            m.aimWarnUntil = 0;
+            m.shootCooldownUntil = nowMs + 4200;
+            if (bossId === 'boss_energy_golem') {
+              const ang = Math.atan2(state.py - m.y, state.px - m.x);
+              state.enemyProjectiles.push({
+                kind: 'plasma',
+                ownerName: m.def.name,
+                isBoss: true,
+                dmg: 18,
+                passesWall: true,
+                hitbox: 0.45,
+                x: m.x + Math.cos(ang) * 0.55,
+                y: m.y + Math.sin(ang) * 0.55,
+                vx: Math.cos(ang) * 8.2,
+                vy: Math.sin(ang) * 8.2,
+                angle: ang,
+                distLeft: 26,
+                bornMs: nowMs
+              });
+            } else if (bossId === 'boss_biotech_golem') {
+              const tx = m.lockX;
+              const ty = m.lockY;
+              const d = Math.hypot(tx - m.x, ty - m.y);
+              const travelMs = Math.max(460, Math.min(950, d * 68));
+              state.enemyProjectiles.push({
+                kind: 'spore',
+                ownerName: m.def.name,
+                isBoss: true,
+                dmg: 20,
+                passesWall: true,
+                hitbox: 0.48,
+                startX: m.x,
+                startY: m.y,
+                targetX: tx,
+                targetY: ty,
+                x: m.x,
+                y: m.y,
+                vx: 0,
+                vy: 0,
+                angle: Math.atan2(ty - m.y, tx - m.x),
+                distLeft: 30,
+                travelMs: travelMs,
+                arcHeight: Math.min(1.6, Math.max(0.75, d * 0.12)),
+                bornMs: nowMs
+              });
+            } else if (bossId === 'boss_clickfarm_hydra') {
+              const baseAng = Math.atan2(state.py - m.y, state.px - m.x);
+              [-10, 10].forEach(function (deg) {
+                const ang = baseAng + (deg * Math.PI) / 180;
+                state.enemyProjectiles.push({
+                  kind: 'rumor',
+                  ownerName: m.def.name,
+                  isBoss: true,
+                  dmg: 22,
+                  passesWall: true,
+                  hitbox: 0.44,
+                  x: m.x + Math.cos(ang) * 0.55,
+                  y: m.y + Math.sin(ang) * 0.55,
+                  vx: Math.cos(ang) * 7.4,
+                  vy: Math.sin(ang) * 7.4,
+                  angle: ang,
+                  distLeft: 26,
+                  bornMs: nowMs
+                });
+              });
+            } else if (bossId === 'boss_ai_core') {
+              const ang = m.aimAngle;
+              const endX = m.x + Math.cos(ang) * 28;
+              const endY = m.y + Math.sin(ang) * 28;
+              state.enemyHazards.push({
+                kind: 'laser_beam',
+                ownerName: m.def.name,
+                isBoss: true,
+                dmg: 25,
+                x0: m.x,
+                y0: m.y,
+                x1: endX,
+                y1: endY,
+                angle: ang,
+                halfWidth: 0.42,
+                bornMs: nowMs,
+                until: nowMs + 280
+              });
+            }
+            m.aimType = null;
+          }
+        } else if (nowMs >= (m.shootCooldownUntil || 0)) {
+          const isLaserBoss = bossId === 'boss_ai_core';
+          m.aimWarnUntil = nowMs + (isLaserBoss ? 800 : 750);
+          m.aimAngle = Math.atan2(state.py - m.y, state.px - m.x);
+          m.lockX = state.px;
+          m.lockY = state.py;
+          m.aimType = bossId;
+        }
+      }
+
+      // 第 5 區最終魔王「失衡科技巨龍」散彈龍焰火球（一般 3 發 -18°/0°/+18° 射程 10 格；半血狂暴 5 發 -32°/-16°/0°/+16°/+32° 射程 10.5 格；單發 25 HP）
+      if (isFinalDragon && nowMs >= m.knockUntil) {
+        if (m.aimWarnUntil > 0) {
+          if (nowMs >= m.aimWarnUntil) {
+            m.aimWarnUntil = 0;
+            m.shootCooldownUntil = nowMs + (m.enraged ? 1600 : 2600);
+            const fireSpeed = m.enraged ? 7.6 : 6.5;
+            const spreadDegs = m.enraged ? [-32, -16, 0, 16, 32] : [-18, 0, 18];
+            const rangeDist = m.enraged ? 10.5 : 10.0;
+            spreadDegs.forEach(function (deg) {
+              const ang = m.aimAngle + (deg * Math.PI) / 180;
+              state.enemyProjectiles.push({
+                kind: 'dragon_flame',
+                ownerName: m.def.name,
+                isBoss: true,
+                dmg: 25,
+                x: m.x + Math.cos(ang) * 0.65,
+                y: m.y + Math.sin(ang) * 0.65,
+                vx: Math.cos(ang) * fireSpeed,
+                vy: Math.sin(ang) * fireSpeed,
+                angle: ang,
+                distLeft: rangeDist,
+                bornMs: nowMs
+              });
+            });
+          }
+        } else if (nowMs >= (m.shootCooldownUntil || 0)) {
+          const dToHero = Math.hypot(state.px - m.x, state.py - m.y);
+          if (dToHero <= 9.5 && dToHero >= 0.8 && hasLineOfSight(m.x, m.y, state.px, state.py)) {
+            m.aimWarnUntil = nowMs + (m.enraged ? 320 : 450);
+            m.aimAngle = Math.atan2(state.py - m.y, state.px - m.x);
+          }
+        }
+      }
+
+      // 擦撞扣血（依怪物 atk）+ 彈開 + 1.5s 無敵閃爍，不強迫開題
+      const contactDist = isFinalDragon ? 0.96 : 0.62;
+      const distToHero = Math.hypot(m.x - state.px, m.y - state.py);
+      if (distToHero < contactDist && nowMs > state.invulnUntil) {
+        const contactDmg = getMapContactDamage(m);
+        state.invulnUntil = nowMs + 1500;
+        state.hp = Math.max(0, state.hp - contactDmg);
+        AudioEngine.playHurt();
+        spawnFloatText(state.px, state.py - 0.6, '-' + contactDmg + ' ❤️', '#EF4444');
+        const kx = state.px - m.x;
+        const ky = state.py - m.y;
+        const kd = Math.hypot(kx, ky) || 1;
+        const pushDist = isFinalDragon ? 0.72 : 0.55;
+        const pushX = state.px + (kx / kd) * pushDist;
+        const pushY = state.py + (ky / kd) * pushDist;
+        if (isPosFreeForHero(pushX, pushY)) { state.px = pushX; state.py = pushY; }
+        updateHud();
+        if (state.hp <= 0) {
+          state.battle = { monObj: m, phase: 'defeat' };
+          renderBattleOverlay();
+        }
+      }
+    });
+
+    // 4. 掉落物磁吸撿取
+    for (let i = state.drops.length - 1; i >= 0; i -= 1) {
+      const dr = state.drops[i];
+      if (nowMs > dr.expiresAt) { state.drops.splice(i, 1); continue; }
+      const d = Math.hypot(dr.x - state.px, dr.y - state.py);
+      if (d < 1.35) {
+        dr.x += (state.px - dr.x) * Math.min(1, dt * 8);
+        dr.y += (state.py - dr.y) * Math.min(1, dt * 8);
+      }
+      if (d < 0.55) {
+        AudioEngine.playPickup();
+        if (dr.kind === 'coin') {
+          state.coins += dr.value;
+          spawnFloatText(state.px, state.py - 0.5, '+' + dr.value + ' 🪙', '#FACC15');
+        } else {
+          state.hp = Math.min(getMaxHp(), state.hp + dr.value);
+          spawnFloatText(state.px, state.py - 0.5, '+' + dr.value + ' ❤️', '#F43F5E');
+        }
+        state.drops.splice(i, 1);
+        updateHud();
+      }
+    }
+
+    // 5. 遠距光波／星光／弓箭／火球／冰晶彈飛行與碰撞判定
+    for (let pi = state.projectiles.length - 1; pi >= 0; pi -= 1) {
+      const pr = state.projectiles[pi];
+      const stepDist = Math.hypot(pr.vx, pr.vy) * dt;
+      pr.x += pr.vx * dt;
+      pr.y += pr.vy * dt;
+      pr.distLeft -= stepDist;
+
+      if (pr.kind === 'fire' && Math.random() < 0.85) {
+        const fc = Math.random() < 0.5 ? '#F97316' : '#EF4444';
+        state.particles.push({ x: pr.x - pr.vx * 0.015, y: pr.y - pr.vy * 0.015, vx: (Math.random() - 0.5) * 1.8, vy: -0.8 - Math.random() * 1.4, color: fc, until: nowMs + 220 });
+      } else if (pr.kind === 'ice' && Math.random() < 0.85) {
+        const ic = Math.random() < 0.5 ? '#E0F2FE' : '#7DD3FC';
+        state.particles.push({ x: pr.x - pr.vx * 0.015, y: pr.y - pr.vy * 0.015, vx: (Math.random() - 0.5) * 1.6, vy: (Math.random() - 0.5) * 1.6, color: ic, until: nowMs + 260 });
+      } else if (pr.kind === 'ink' && Math.random() < 0.9) {
+        const inkC = Math.random() < 0.5 ? '#0F172A' : (Math.random() < 0.5 ? '#1E293B' : '#64748B');
+        state.particles.push({ x: pr.x - pr.vx * 0.018, y: pr.y - pr.vy * 0.018, vx: (Math.random() - 0.5) * 1.8, vy: (Math.random() - 0.5) * 1.8, color: inkC, until: nowMs + 260 });
+      }
+
+      // 撞牆或超過射程
+      if (pr.distLeft <= 0 || !window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(pr.x), Math.round(pr.y))) {
+        for (let k = 0; k < 3; k += 1) {
+          state.particles.push({ x: pr.x, y: pr.y, vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3, color: pr.color, until: nowMs + 260 });
+        }
+        state.projectiles.splice(pi, 1);
+        continue;
+      }
+
+      // 遠距擊中草叢／木箱
+      const hitProp = state.zoneProps.find(function (p) { return !p.cut && Math.hypot(p.x - pr.x, p.y - pr.y) <= 0.65; });
+      if (hitProp) {
+        if (pr.kind === 'ink') {
+          for (let k = 0; k < 5; k += 1) {
+            state.particles.push({ x: hitProp.x, y: hitProp.y, vx: (Math.random() - 0.5) * 3.8, vy: (Math.random() - 0.5) * 3.8, color: k % 2 === 0 ? '#0F172A' : '#64748B', until: nowMs + 320 });
+          }
+        }
+        cutPropBySlash(hitProp, nowMs);
+        state.projectiles.splice(pi, 1);
+        continue;
+      }
+
+      // 遠距擊中怪物／Boss
+      const hitMon = state.zoneMonsters.find(function (m) {
+        return !m.defeated && Math.hypot(m.x - pr.x, m.y - pr.y) <= getMonsterProjRadius(m);
+      });
+      if (hitMon) {
+        if (pr.kind === 'ice') {
+          hitMon.slowUntil = performance.now() + 3000;
+          if (!hitMon.noQuiz) hitMon.iceSlowPending = true;
+          spawnFloatText(hitMon.x, hitMon.y - 0.7, '❄️ 冰凍減速 3s', '#7DD3FC');
+          for (let k = 0; k < 5; k += 1) {
+            state.particles.push({ x: hitMon.x, y: hitMon.y, vx: (Math.random() - 0.5) * 3.5, vy: (Math.random() - 0.5) * 3.5, color: '#BAE6FD', until: nowMs + 360 });
+          }
+        } else if (pr.kind === 'fire' || pr.kind === 'dragon_flame') {
+          const isDragon = pr.kind === 'dragon_flame';
+          hitMon.flashUntil = nowMs + 220;
+          for (let k = 0; k < (isDragon ? 8 : 5); k += 1) {
+            state.particles.push({ x: hitMon.x, y: hitMon.y, vx: (Math.random() - 0.5) * 4.5, vy: -1 - Math.random() * 2.5, color: isDragon ? (k % 2 === 0 ? '#EF4444' : '#FCA5A5') : '#F97316', until: nowMs + 380 });
+          }
+        } else if (pr.kind === 'ink') {
+          hitMon.flashUntil = nowMs + 180;
+          for (let k = 0; k < 6; k += 1) {
+            state.particles.push({ x: hitMon.x, y: hitMon.y, vx: (Math.random() - 0.5) * 4.2, vy: (Math.random() - 0.5) * 4.2, color: k % 2 === 0 ? '#0F172A' : '#64748B', until: nowMs + 360 });
+          }
+        }
+        state.projectiles.splice(pi, 1);
+        hitMonsterByAttack(hitMon, pr.kind === 'dragon_flame' ? 8 : (pr.kind === 'fire' ? 5 : 0));
+        if (state.battle) break;
+      }
+    }
+
+    // 5.5 敵方投射物（箭矢／魔王專屬彈幕／巨龍散彈火球）飛行、地形遮蔽與玩家命中判定（含 0.9s 無敵保護）
+    for (let ei = state.enemyProjectiles.length - 1; ei >= 0; ei -= 1) {
+      const epr = state.enemyProjectiles[ei];
+      if (epr.kind === 'spore') {
+        const prog = Math.min(1, (nowMs - epr.bornMs) / Math.max(1, epr.travelMs));
+        epr.x = epr.startX + (epr.targetX - epr.startX) * prog;
+        epr.y = epr.startY + (epr.targetY - epr.startY) * prog;
+        epr.arcZ = Math.sin(prog * Math.PI) * epr.arcHeight;
+        if (prog >= 1) {
+          state.enemyProjectiles.splice(ei, 1);
+          state.enemyHazards.push({
+            kind: 'poison_mist',
+            ownerName: epr.ownerName,
+            isBoss: true,
+            dmg: epr.dmg || 20,
+            x: epr.targetX,
+            y: epr.targetY,
+            radius: 1.05,
+            bornMs: nowMs,
+            until: nowMs + 1000
+          });
+          for (let k = 0; k < 6; k += 1) {
+            state.particles.push({ x: epr.targetX, y: epr.targetY, vx: (Math.random() - 0.5) * 3.2, vy: -0.6 - Math.random() * 2.2, color: k % 2 === 0 ? '#A855F7' : '#4ADE80', until: nowMs + 340 });
+          }
+        }
+        continue;
+      }
+
+      const stepDist = Math.hypot(epr.vx, epr.vy) * dt;
+      epr.x += epr.vx * dt;
+      epr.y += epr.vy * dt;
+      epr.distLeft -= stepDist;
+
+      const outOfBounds = epr.x < 0.4 || epr.x > window.U3_MAPS.MAP_W - 1.4 || epr.y < 0.4 || epr.y > window.U3_MAPS.MAP_H - 1.4;
+      const blockedWall = epr.passesWall
+        ? (epr.distLeft <= 0 || outOfBounds)
+        : (epr.distLeft <= 0 || !window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(epr.x), Math.round(epr.y)));
+      const blockedProp = !epr.passesWall && state.zoneProps.some(function (p) { return !p.cut && Math.hypot(p.x - epr.x, p.y - epr.y) <= 0.58; });
+      if (blockedWall || blockedProp) {
+        const pColor = epr.kind === 'dragon_flame' ? '#EF4444' : (epr.kind === 'plasma' ? '#38BDF8' : (epr.kind === 'rumor' ? '#F97316' : '#D97706'));
+        for (let k = 0; k < 3; k += 1) {
+          state.particles.push({ x: epr.x, y: epr.y, vx: (Math.random() - 0.5) * 2.5, vy: (Math.random() - 0.5) * 2.5, color: pColor, until: nowMs + 220 });
+        }
+        state.enemyProjectiles.splice(ei, 1);
+        continue;
+      }
+
+      const hitHitbox = epr.hitbox || (epr.kind === 'dragon_flame' ? 0.54 : 0.42);
+      if (Math.hypot(state.px - epr.x, state.py - epr.y) <= hitHitbox) {
+        state.enemyProjectiles.splice(ei, 1);
+        applyEnemyMapHit(epr.dmg || 20, epr.angle, epr.ownerName, epr.isBoss);
+        if (state.battle) break;
+      }
+    }
+
+    // 5.6 魔王地圖區域危害（第 2 關變異毒霧圈、第 4 關高能雷射束）判定與生命週期
+    for (let hi = state.enemyHazards.length - 1; hi >= 0; hi -= 1) {
+      const hz = state.enemyHazards[hi];
+      if (nowMs >= hz.until) {
+        state.enemyHazards.splice(hi, 1);
+        continue;
+      }
+      if (hz.kind === 'poison_mist') {
+        const dMist = Math.hypot(state.px - hz.x, state.py - hz.y);
+        if (dMist <= hz.radius) {
+          const pushAng = Math.atan2(state.py - hz.y, state.px - hz.x);
+          applyEnemyMapHit(hz.dmg, pushAng, hz.ownerName, hz.isBoss);
+          if (state.battle) break;
+        }
+      } else if (hz.kind === 'laser_beam') {
+        const dBeam = distPointToSegment(state.px, state.py, hz.x0, hz.y0, hz.x1, hz.y1);
+        if (dBeam <= hz.halfWidth) {
+          applyEnemyMapHit(hz.dmg, hz.angle, hz.ownerName, hz.isBoss);
+          if (state.battle) break;
+        }
+      }
+    }
+
+    // 6. 粒子、水花、漂浮文字生命週期
+    state.particles = state.particles.filter(function (pt) {
+      pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 4 * dt;
+      return nowMs < pt.until;
+    });
+    state.ripples = state.ripples.filter(function (rp) { return nowMs < rp.bornMs + 550; });
+    state.floatTexts = state.floatTexts.filter(function (ft) { ft.y -= 0.7 * dt; return nowMs < ft.until; });
+
+    updateContextActionPrompt();
+  }
+
+  /* ---------- 手動揮劍、遠距光波與智能互動 ---------- */
+  function cutPropBySlash(p, now) {
+    if (!p || p.cut) return;
+    p.cut = true;
+    for (let i = 0; i < 4; i += 1) {
+      state.particles.push({
+        x: p.x, y: p.y,
+        vx: (Math.random() - 0.5) * 4,
+        vy: -1.5 - Math.random() * 2,
+        color: p.type === 'bush' ? '#4ADE80' : '#D97706',
+        until: now + 480
+      });
+    }
+    const roll = Math.random();
+    if (roll < 0.10) spawnDrop(p.x, p.y, 'heart_half', 10);
+    else if (roll < 0.65) spawnDrop(p.x, p.y, 'coin', 4);
+    else {
+      const allNotes = listFromCollection(getContent().QUICK_NOTES);
+      const zoneNotes = allNotes.filter(function (n) { return n.zoneId === state.zoneId; });
+      const pool = zoneNotes.length ? zoneNotes : allNotes;
+      if (pool.length) {
+        const note = pool[Math.floor(Math.random() * pool.length)];
+        showToast('💡 速記紙條：' + (typeof note === 'string' ? note : note.text));
+      }
+    }
+  }
+
+  function triggerSwordSlash() {
+    const now = performance.now();
+    if (now - state.lastSlashMs < 260) return;
+    state.lastSlashMs = now;
+    AudioEngine.playSlash();
+
+    const dirVec = {
+      up: { dx: 0, dy: -1, angle: -Math.PI / 2 },
+      down: { dx: 0, dy: 1, angle: Math.PI / 2 },
+      left: { dx: -1, dy: 0, angle: Math.PI },
+      right: { dx: 1, dy: 0, angle: 0 }
+    }[state.dir] || { dx: 0, dy: 1, angle: Math.PI / 2 };
+
+    const wId = state.equipped.weapon;
+    const art = getArt();
+    const isWaveBlade = hasEquippedSkill('range_wave') || wId === 'eq_wpn_wave_blade';
+    const isStarWand = hasEquippedSkill('range_star_wave') || wId === 'eq_wpn_star_wand';
+    const isBow = hasEquippedSkill('range_bow') || wId === 'eq_wpn_bow';
+    const isFireWand = hasEquippedSkill('range_fire_magic') || wId === 'eq_wpn_fire_wand';
+    const isIceWand = hasEquippedSkill('range_ice_magic') || wId === 'eq_wpn_ice_wand';
+    const isDragonSword = hasEquippedSkill('range_dragon_flame') || wId === 'eq_wpn_black_dragon_sword';
+    const isBambooBrush = hasEquippedSkill('range_ink') || wId === 'eq_wpn_bamboo_brush';
+    const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
+    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush') ? wId : 'starter');
+    const colorMap = {
+      eq_wpn_ai_saber: '#38BDF8',
+      eq_wpn_wave_blade: '#10B981',
+      eq_wpn_crimson_blade: '#EF4444',
+      eq_wpn_magnifier: '#F43F5E',
+      eq_wpn_star_wand: '#F472B6',
+      eq_wpn_bow: '#22D3EE',
+      eq_wpn_fire_wand: '#F97316',
+      eq_wpn_ice_wand: '#7DD3FC',
+      eq_wpn_black_dragon_sword: '#EF4444',
+      eq_wpn_bamboo_brush: '#1E293B',
+      starter: '#FACC15'
+    };
+    const color = colorMap[weaponKey] || '#FACC15';
+    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : '#FFFFFF');
+    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, bornMs: now, until: now + 250 };
+
+    // 1. 砍草叢／科技木箱（不跳題，掉金幣/愛心/考前速記小紙條）
+    const slashX = state.px + dirVec.dx * 0.95;
+    const slashY = state.py + dirVec.dy * 0.95;
+    state.zoneProps.forEach(function (p) {
+      if (!p.cut && Math.hypot(p.x - slashX, p.y - slashY) <= 0.95) {
+        cutPropBySlash(p, now);
+      }
+    });
+
+    // 2. 近戰砍中巡邏怪物／Boss（免答題怪直接揮砍扣血＋擊退；答題怪觸發 QUIZ_FREEZE）
+    const hitMon = state.zoneMonsters.find(function (m) {
+      if (m.defeated) return false;
+      return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
+    });
+    if (hitMon) {
+      hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
+      if (state.battle) return;
+      if (!hitMon.noQuiz) return;
+    }
+
+    // 3. 若裝備遠距武器（黑龍炎魔劍／獵鷹神弓／火焰魔杖／冰晶魔杖／波紋聖劍／星願魔法杖／文墨竹筆），發射對應投射物！
+    if (isDragonSword || isBow || isFireWand || isIceWand || isWaveBlade || isStarWand || isBambooBrush) {
+      let projCfg = null;
+      if (isDragonSword) projCfg = { kind: 'dragon_flame', speed: 11.5, dist: 6.0, color: '#EF4444' };
+      else if (isBow) projCfg = { kind: 'arrow', speed: 13.0, dist: 6.5, color: '#22D3EE' };
+      else if (isFireWand) projCfg = { kind: 'fire', speed: 10.5, dist: 5.5, color: '#F97316' };
+      else if (isIceWand) projCfg = { kind: 'ice', speed: 10.5, dist: 5.5, color: '#7DD3FC' };
+      else if (isStarWand) projCfg = { kind: 'star', speed: 10.0, dist: 4.5, color: '#F472B6' };
+      else if (isWaveBlade) projCfg = { kind: 'wave', speed: 10.0, dist: 4.5, color: '#34D399' };
+      else if (isBambooBrush) projCfg = { kind: 'ink', speed: 9.5, dist: 3.0, color: '#1E293B' };
+      if (projCfg) {
+        state.projectiles.push({
+          x: state.px + dirVec.dx * 0.65,
+          y: state.py + dirVec.dy * 0.65,
+          vx: dirVec.dx * projCfg.speed,
+          vy: dirVec.dy * projCfg.speed,
+          angle: dirVec.angle,
+          kind: projCfg.kind,
+          color: projCfg.color,
+          distLeft: projCfg.dist,
+          bornMs: now
+        });
+      }
+    }
+  }
+
+  function isMonsterInFrontOfHero() {
+    const dirVec = {
+      up: { dx: 0, dy: -1 },
+      down: { dx: 0, dy: 1 },
+      left: { dx: -1, dy: 0 },
+      right: { dx: 1, dy: 0 }
+    }[state.dir] || { dx: 0, dy: 1 };
+    const slashX = state.px + dirVec.dx * 0.95;
+    const slashY = state.py + dirVec.dy * 0.95;
+    return state.zoneMonsters.some(function (m) {
+      return !m.defeated && Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
+    });
+  }
+
+  function handleActionA() {
+    if (state.dialog) { advanceDialog(); return; }
+    if (state.activeLandmark) {
+      const btn = document.getElementById('landmarkConfirmBtn');
+      if (btn && !btn.disabled) confirmLandmarkCard();
+      return;
+    }
+    if (state.battle) return;
+
+    if (isMonsterInFrontOfHero()) {
+      triggerSwordSlash();
+      return;
+    }
+
+    const near = findNearbyInteractable();
+    if (near) {
+      if (near.type === 'npc') { openNpcDialog(near.target); return; }
+      if (near.type === 'chest') { openChest(near.target); return; }
+      if (near.type === 'shop') { openModal('equip'); return; }
+      if (near.type === 'landmark') { openLandmarkCard(near.target); return; }
+    }
+    triggerSwordSlash();
+  }
+
+  /* ---------- Canvas 主繪製函式 ---------- */
+  function drawScene(nowMs) {
+    const canvas = document.getElementById('gameCanvas');
+    if (!canvas || !window.U3_MAPS) return;
+    syncCanvasResolution(canvas);
+    if (state.bakedZoneId !== state.zoneId || !state.bakedMapCanvas) bakeZoneTerrain(state.zoneId);
+
+    const ctx = canvas.getContext('2d');
+    const cam = getCameraPos(state.px, state.py);
+    const camX = cam.camX;
+    const camY = cam.camY;
+
+    // 1. 單次 drawImage 貼上預烘焙 4-bit Autotile 靜態地形（穩跑 60fps）
+    ctx.drawImage(
+      state.bakedMapCanvas,
+      Math.round(camX * DRAW_TILE), Math.round(camY * DRAW_TILE), CANVAS_W, CANVAS_H,
+      0, 0, CANVAS_W, CANVAS_H
+    );
+
+    // 2. 動態水波與淺水漣漪
+    const zMap = window.U3_MAPS.getZoneMap(state.zoneId);
+    const art = getArt();
+    const ts = (art.TILESETS && art.TILESETS[state.zoneId]) || {};
+    const waterFrame = Math.floor(nowMs / 450) % 2;
+    if (waterFrame === 1) {
+      const w1 = getLoadedImg(ts.water_1);
+      if (w1) {
+        const sc = Math.max(0, Math.floor(camX)), ec = Math.min(window.U3_MAPS.MAP_W - 1, Math.ceil(camX + CANVAS_W / DRAW_TILE));
+        const sr = Math.max(0, Math.floor(camY)), er = Math.min(window.U3_MAPS.MAP_H - 1, Math.ceil(camY + CANVAS_H / DRAW_TILE));
+        for (let y = sr; y <= er; y += 1) {
+          for (let x = sc; x <= ec; x += 1) {
+            if (zMap.grid[y].charAt(x) === '~') {
+              ctx.drawImage(w1, Math.round((x - camX) * DRAW_TILE), Math.round((y - camY) * DRAW_TILE), DRAW_TILE, DRAW_TILE);
+            }
+          }
+        }
+      }
+    }
+
+    state.ripples.forEach(function (rp) {
+      const t = (nowMs - rp.bornMs) / 550;
+      const rx = (rp.x - camX) * DRAW_TILE + DRAW_TILE / 2;
+      const ry = (rp.y - camY) * DRAW_TILE + DRAW_TILE * 0.78;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(224, 242, 254, ' + Math.max(0, 0.8 - t) + ')';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 10 + t * 22, 5 + t * 10, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // 2.5 未解鎖傳送門視覺封印提示（紅色光環 + 鎖頭）
+    if (zMap.portals && zMap.portals.nextTrigger && zMap.portals.requiresBoss) {
+      const zDefPortal = getZoneDef(state.zoneId);
+      const bossLocked = zDefPortal && state.defeatedBosses.indexOf(zDefPortal.bossId) === -1;
+      if (bossLocked) {
+        const ntx = zMap.portals.nextTrigger.x;
+        const nty = zMap.portals.nextTrigger.y;
+        const pcx = (ntx - camX) * DRAW_TILE + DRAW_TILE / 2;
+        const pcy = (nty - camY) * DRAW_TILE + DRAW_TILE / 2;
+        const pulse = 0.72 + Math.sin(nowMs / 240) * 0.25;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(239, 68, 68, ' + pulse.toFixed(2) + ')';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(pcx, pcy, DRAW_TILE * 0.44, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = 'rgba(252, 165, 165, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.arc(pcx, pcy, DRAW_TILE * 0.54, nowMs / 700, nowMs / 700 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = 'bold 24px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText('🔒', pcx, pcy - 2);
+        ctx.font = 'bold 11px "Noto Sans TC", sans-serif';
+        ctx.fillStyle = '#FEE2E2';
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.lineWidth = 3;
+        ctx.strokeText('需擊敗魔王', pcx, pcy + DRAW_TILE * 0.48);
+        ctx.fillText('需擊敗魔王', pcx, pcy + DRAW_TILE * 0.48);
+        ctx.restore();
+      }
+    }
+
+    // 2.6 第五區魔王通關：發光旋轉「第四單元傳送點」
+    if (isUnit4PortalUnlocked()) {
+      const u4x = (UNIT4_PORTAL_POS.x - camX) * DRAW_TILE + DRAW_TILE / 2;
+      const u4y = (UNIT4_PORTAL_POS.y - camY) * DRAW_TILE + DRAW_TILE / 2;
+      const pulse = 0.78 + Math.sin(nowMs / 210) * 0.2;
+      ctx.save();
+      const grad = ctx.createRadialGradient(u4x, u4y, 4, u4x, u4y, DRAW_TILE * 0.62);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+      grad.addColorStop(0.5, 'rgba(56, 189, 248, ' + (0.6 * pulse).toFixed(2) + ')');
+      grad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(u4x, u4y, DRAW_TILE * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([10, 6]);
+      ctx.beginPath();
+      ctx.arc(u4x, u4y, DRAW_TILE * 0.48, nowMs / 450, nowMs / 450 + Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#F5C63B';
+      ctx.lineWidth = 2.8;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.arc(u4x, u4y, DRAW_TILE * 0.34, -nowMs / 340, -nowMs / 340 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.95)';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText('✨ 第四單元傳送點', u4x, u4y - DRAW_TILE * 0.56);
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillText('✨ 第四單元傳送點', u4x, u4y - DRAW_TILE * 0.56);
+      ctx.restore();
+    }
+
+    // 3. 可砍草叢 / 木箱 / 繞路寶箱
+    const propsArt = art.PROP_SPRITES || {};
+    state.zoneProps.forEach(function (p) {
+      if (p.cut) return;
+      const sx = Math.round((p.x - camX) * DRAW_TILE);
+      const sy = Math.round((p.y - camY) * DRAW_TILE);
+      const img = getLoadedImg(propsArt[p.type]);
+      if (img) ctx.drawImage(img, sx + 6, sy + 6, DRAW_TILE - 12, DRAW_TILE - 12);
+      else {
+        ctx.fillStyle = p.type === 'bush' ? '#22C55E' : '#B45309';
+        ctx.beginPath();
+        ctx.arc(sx + DRAW_TILE / 2, sy + DRAW_TILE / 2, 24, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+
+    state.zoneChests.forEach(function (c) {
+      const sx = Math.round((c.x - camX) * DRAW_TILE);
+      const sy = Math.round((c.y - camY) * DRAW_TILE);
+      const img = getLoadedImg(propsArt[c.opened ? 'chest_open' : 'chest_closed']);
+      if (img) ctx.drawImage(img, sx + 6, sy + 6, DRAW_TILE - 12, DRAW_TILE - 12);
+      else {
+        ctx.fillStyle = c.opened ? '#64748B' : '#F59E0B';
+        ctx.fillRect(sx + 16, sy + 20, 48, 40);
+      }
+    });
+
+    // 4. 課本知識地標
+    const bob = Math.sin(nowMs * 0.005) * 4;
+    state.zoneLandmarks.forEach(function (lm) {
+      const lx = Math.round((lm.tileX - camX) * DRAW_TILE);
+      const ly = Math.round((lm.tileY - camY) * DRAW_TILE);
+      const lw = lm.wTiles * DRAW_TILE;
+      const lh = lm.hTiles * DRAW_TILE;
+      if (lx + lw < 0 || lx > CANVAS_W || ly + lh < 0 || ly > CANVAS_H) return;
+
+      const isRead = !!state.readLandmarks[lm.id];
+      const isHover = state.hoverLandmarkId === lm.id;
+      ctx.save();
+      ctx.strokeStyle = isHover ? '#FACC15' : (isRead ? 'rgba(76, 217, 123, 0.7)' : 'rgba(245, 198, 59, 0.85)');
+      ctx.lineWidth = isHover ? 4 : 2.5;
+      ctx.fillStyle = isRead ? 'rgba(15, 118, 110, 0.18)' : 'rgba(245, 198, 59, 0.15)';
+      ctx.beginPath();
+      ctx.roundRect(lx + 4, ly + 4, lw - 8, lh - 8, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      const img = getLoadedImg(art.LANDMARK_SPRITES && art.LANDMARK_SPRITES[lm.spriteKey]);
+      if (img) ctx.drawImage(img, lx + 4, ly + 4, lw - 8, lh - 8);
+      else {
+        ctx.fillStyle = '#FFFDF7';
+        ctx.font = 'bold 16px "Noto Sans TC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lm.title, lx + lw / 2, ly + lh / 2);
+      }
+
+      const bx = lx + lw / 2;
+      const by = ly - 10 + (isRead ? 0 : bob);
+      ctx.fillStyle = isRead ? '#10B981' : '#FACC15';
+      ctx.beginPath();
+      ctx.roundRect(bx - 32, by - 13, 64, 24, 12);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 13px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isRead ? '✅ 已讀' : '📖！點我', bx, by);
+      ctx.restore();
+    });
+
+    // 5. 9 組高畫質 NPC
+    state.zoneNpcs.forEach(function (n) {
+      const nx = Math.round((n.x - camX) * DRAW_TILE);
+      const ny = Math.round((n.y - camY) * DRAW_TILE);
+      const drawSize = Math.round(DRAW_TILE * 1.42);
+      const ox = nx + (DRAW_TILE - drawSize) / 2;
+      const oy = ny + (DRAW_TILE - drawSize) + 4;
+      ctx.fillStyle = 'rgba(0,0,0,0.32)';
+      ctx.beginPath();
+      ctx.ellipse(nx + DRAW_TILE / 2, ny + DRAW_TILE - 6, 24, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const img = getLoadedImg(art.NPC_SPRITES && art.NPC_SPRITES[n.spriteKey]);
+      if (img) ctx.drawImage(img, ox, oy, drawSize, drawSize);
+      if (Math.hypot(n.x - state.px, n.y - state.py) <= 1.6) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('💬', nx + DRAW_TILE / 2, oy - 2);
+      }
+    });
+
+    // 6. 掉落物（愛心／金幣）
+    const coinFrame = Math.floor(nowMs / 240) % 2;
+    state.drops.forEach(function (dr) {
+      const dx = Math.round((dr.x - camX) * DRAW_TILE) + 18;
+      const dy = Math.round((dr.y - camY) * DRAW_TILE) + 18 + Math.sin(nowMs * 0.008) * 3;
+      const key = dr.kind === 'coin' ? ('coin_' + coinFrame) : dr.kind;
+      const img = getLoadedImg(propsArt[key]);
+      if (img) ctx.drawImage(img, dx, dy, 44, 44);
+      else {
+        ctx.fillStyle = dr.kind === 'coin' ? '#FACC15' : '#EF4444';
+        ctx.beginPath();
+        ctx.arc(dx + 22, dy + 22, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+
+    // 7. 巡邏怪物與 Boss（免答題怪無光環、縮小尺寸＋⚔️；答題怪保留試煉光環＋❓）
+    state.zoneMonsters.forEach(function (m) {
+      if (m.defeated) return;
+      const mx = Math.round((m.x - camX) * DRAW_TILE);
+      const my = Math.round((m.y - camY) * DRAW_TILE);
+      if (!m.noQuiz) {
+        if (m.isWanted) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.9)';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(mx + DRAW_TILE / 2, my + DRAW_TILE / 2, DRAW_TILE * 0.48, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else if (!m.isBoss) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.ellipse(mx + DRAW_TILE / 2, my + DRAW_TILE - 8, DRAW_TILE * 0.38, DRAW_TILE * 0.14, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      const isFinalDragon = isFinalDragonMonster(m);
+      const isSlowed = m.slowUntil && nowMs < m.slowUntil;
+      const img = getLoadedImg(art.MONSTER_SPRITES && art.MONSTER_SPRITES[m.def.spriteKey || m.def.id]);
+      const size = getMonsterDrawSize(m);
+      const ox = mx + (DRAW_TILE - size) / 2;
+      const oy = my + (DRAW_TILE - size) + bob * 0.4;
+      if (isFinalDragon) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.2)';
+        ctx.strokeStyle = 'rgba(245, 198, 59, 0.65)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(mx + DRAW_TILE / 2, my + DRAW_TILE - 4, DRAW_TILE * 0.95, DRAW_TILE * 0.28, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (isSlowed) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.24)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(mx + DRAW_TILE / 2, my + DRAW_TILE / 2, DRAW_TILE * (isFinalDragon ? 0.88 : 0.44), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      if (nowMs < m.flashUntil) ctx.filter = 'brightness(3)';
+      else if (isSlowed) ctx.filter = 'hue-rotate(15deg) saturate(1.25) brightness(1.12)';
+      if (img) ctx.drawImage(img, ox, oy, size, size);
+      else {
+        ctx.fillStyle = m.noQuiz ? '#22C55E' : (m.isBoss ? '#EF4444' : '#8B5CF6');
+        ctx.beginPath();
+        ctx.arc(mx + DRAW_TILE / 2, my + DRAW_TILE / 2, size * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      const isAiming = (m.noQuiz || m.isBoss) && m.aimWarnUntil && nowMs < m.aimWarnUntil;
+      if (m.isBoss && isAiming) {
+        const sx = (m.x - camX) * DRAW_TILE + DRAW_TILE / 2;
+        const sy = (m.y - camY) * DRAW_TILE + DRAW_TILE / 2;
+        const pulseA = 0.5 + 0.4 * Math.sin(nowMs * 0.03);
+        ctx.save();
+        if (m.aimType === 'boss_ai_core') {
+          const ex = (m.x + Math.cos(m.aimAngle) * 28 - camX) * DRAW_TILE + DRAW_TILE / 2;
+          const ey = (m.y + Math.sin(m.aimAngle) * 28 - camY) * DRAW_TILE + DRAW_TILE / 2;
+          ctx.strokeStyle = 'rgba(239, 68, 68, ' + (0.55 + pulseA * 0.35) + ')';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([8, 6]);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (m.aimType === 'boss_biotech_golem') {
+          const lx = (m.lockX - camX) * DRAW_TILE + DRAW_TILE / 2;
+          const ly = (m.lockY - camY) * DRAW_TILE + DRAW_TILE / 2;
+          ctx.strokeStyle = 'rgba(168, 85, 247, ' + (0.6 + pulseA * 0.3) + ')';
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.18)';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.arc(lx, ly, DRAW_TILE * 1.0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.strokeStyle = m.aimType === 'boss_energy_golem'
+            ? ('rgba(56, 189, 248, ' + pulseA + ')')
+            : (isFinalDragon ? ('rgba(239, 68, 68, ' + pulseA + ')') : ('rgba(249, 115, 22, ' + pulseA + ')'));
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(sx, sy, DRAW_TILE * 0.72, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.font = 'bold 14px sans-serif';
+      ctx.textAlign = 'center';
+      if (isSlowed) {
+        ctx.fillText('❄️', mx + DRAW_TILE / 2, oy - 14);
+      } else if (isAiming) {
+        const warnMap = {
+          boss_energy_golem: { icon: '⚡!', color: '#38BDF8' },
+          boss_biotech_golem: { icon: '☣️!', color: '#C084FC' },
+          boss_clickfarm_hydra: { icon: '🔥!', color: '#FB923C' },
+          boss_ai_core: { icon: '🎯!', color: '#EF4444' },
+          boss_tech_dragon: { icon: '🔥!', color: '#EF4444' }
+        };
+        const wMeta = (m.isBoss && warnMap[m.aimType || (m.def && m.def.id)]) || { icon: '🏹!', color: '#FB923C' };
+        ctx.fillStyle = wMeta.color;
+        ctx.fillText(wMeta.icon, mx + DRAW_TILE / 2, oy - 6);
+      } else if (m.noQuiz) {
+        ctx.fillStyle = '#4ADE80';
+        ctx.fillText('⚔️', mx + DRAW_TILE / 2, oy - 4);
+      } else if (!m.isBoss) {
+        ctx.fillStyle = '#FDE047';
+        ctx.fillText('❓', mx + DRAW_TILE / 2, oy - 4);
+      }
+      ctx.restore();
+
+      if (m.hp < m.maxHp) {
+        const barW = isFinalDragon ? 96 : (m.noQuiz ? 40 : 52);
+        const barX = mx + Math.round((DRAW_TILE - barW) / 2);
+        const barY = Math.max(8, oy - 10);
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(barX, barY, barW, 6);
+        ctx.fillStyle = m.noQuiz ? '#22C55E' : '#EF4444';
+        ctx.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * (m.hp / m.maxHp)), 4);
+      }
+    });
+
+    // 8. 主角（無敵閃爍 + 揮劍微步前衝 + 5 層離屏預合成紙娃娃）
+    const heroSprite = state.composedHero[state.dir] || state.composedHero.down;
+    const isSlashing = state.slashAnim && nowMs < state.slashAnim.until;
+    const lungePx = isSlashing ? Math.sin(((nowMs - state.slashAnim.bornMs) / (state.slashAnim.until - state.slashAnim.bornMs)) * Math.PI) * 5 : 0;
+    if (heroSprite && (nowMs >= state.invulnUntil || Math.floor(nowMs / 90) % 2 === 0)) {
+      const drawSize = Math.round(DRAW_TILE * 1.52);
+      const movingNow = Math.hypot(state.joyVec.x, state.joyVec.y) > 0.1 || state.keysDown.ArrowLeft || state.keysDown.ArrowRight || state.keysDown.ArrowUp || state.keysDown.ArrowDown || state.keysDown.KeyA || state.keysDown.KeyD || state.keysDown.KeyW || state.keysDown.KeyS;
+      const walkBob = movingNow ? Math.abs(Math.sin(state.walkDist * 4)) * -5 : 0;
+      const tilt = movingNow ? Math.sin(state.walkDist * 4) * 0.045 : 0;
+      const hx = Math.round((state.px - camX) * DRAW_TILE + (DRAW_TILE - drawSize) / 2 + (isSlashing ? state.slashAnim.dx * lungePx : 0));
+      const hy = Math.round((state.py - camY) * DRAW_TILE + (DRAW_TILE - drawSize) + 4 + walkBob + (isSlashing ? state.slashAnim.dy * lungePx : 0));
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.34)';
+      ctx.beginPath();
+      ctx.ellipse((state.px - camX) * DRAW_TILE + DRAW_TILE / 2, (state.py - camY) * DRAW_TILE + DRAW_TILE - 6, 26, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.translate(hx + drawSize / 2, hy + drawSize);
+      if (tilt) ctx.rotate(tilt);
+      ctx.drawImage(heroSprite, -drawSize / 2, -drawSize, drawSize, drawSize);
+      ctx.restore();
+    }
+
+    // 9. 薩爾達式實體武器動態掃掠揮砍／獵鷹弓平舉瞄準 ＋ 雙層劍氣弧光
+    if (isSlashing) {
+      const sa = state.slashAnim;
+      const p = Math.min(1, Math.max(0, (nowMs - sa.bornMs) / (sa.until - sa.bornMs)));
+      const cx = (state.px - camX) * DRAW_TILE + DRAW_TILE / 2 + sa.dx * lungePx;
+      const cy = (state.py - camY) * DRAW_TILE + DRAW_TILE / 2 + sa.dy * lungePx;
+      const wSrc = art.WEAPON_SWING_SPRITES && (art.WEAPON_SWING_SPRITES[sa.weaponKey] || art.WEAPON_SWING_SPRITES.starter);
+      const wImg = getLoadedImg(wSrc);
+
+      if (sa.aimOnly) {
+        // 弓箭：沿面朝方向平舉瞄準（不作 110° 甩動），附青色放弦微閃
+        ctx.save();
+        ctx.globalAlpha = 1 - p * 0.55;
+        ctx.strokeStyle = '#22D3EE';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(sa.angle) * 26, cy + Math.sin(sa.angle) * 26, 16 + p * 12, sa.angle - 0.75, sa.angle + 0.75);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(cx + Math.cos(sa.angle) * 22, cy + Math.sin(sa.angle) * 22);
+        ctx.rotate(sa.angle + Math.PI / 2);
+        if (wImg) ctx.drawImage(wImg, -48, -56, 96, 96);
+        ctx.restore();
+      } else {
+        const curAngle = (sa.angle - 1.15) + p * 2.2;
+        ctx.save();
+        ctx.globalAlpha = 1 - p * 0.45;
+        ctx.strokeStyle = sa.color;
+        ctx.lineWidth = (sa.isDragonFlame ? 18 : 14) * (1 - p * 0.35);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(cx, cy, (sa.isDragonFlame ? 62 : 56) + p * 14, sa.angle - 1.1, curAngle + 0.15);
+        ctx.stroke();
+        ctx.strokeStyle = sa.secondaryColor || (sa.isDragonFlame ? '#FCA5A5' : '#FFFFFF');
+        ctx.lineWidth = sa.isDragonFlame ? 5.5 : 4.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, (sa.isDragonFlame ? 66 : 60) + p * 14, sa.angle - 0.9, curAngle + 0.15);
+        ctx.stroke();
+        ctx.restore();
+
+        // 實體武器圖檔（96x96 預設朝上，握把位於 (48, 84)）
+        ctx.save();
+        ctx.translate(cx + Math.cos(curAngle) * 14, cy + Math.sin(curAngle) * 14);
+        ctx.rotate(curAngle + Math.PI / 2);
+        if (wImg) {
+          ctx.drawImage(wImg, -48, -84, 96, 96);
+        } else {
+          ctx.fillStyle = sa.color;
+          ctx.fillRect(-5, -62, 10, 50);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(-2, -60, 4, 44);
+          ctx.fillStyle = '#F59E0B';
+          ctx.fillRect(-12, -14, 24, 6);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 10. 遠距光波／星光／弓箭／火球／冰晶彈渲染
+    state.projectiles.forEach(function (pr) {
+      const px = Math.round((pr.x - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const py = Math.round((pr.y - camY) * DRAW_TILE + DRAW_TILE / 2);
+      ctx.save();
+      ctx.translate(px, py);
+      if (pr.kind === 'arrow') {
+        ctx.rotate(pr.angle);
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(-22, 0);
+        ctx.lineTo(14, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#22D3EE';
+        ctx.beginPath();
+        ctx.moveTo(24, 0);
+        ctx.lineTo(8, -8);
+        ctx.lineTo(11, 0);
+        ctx.lineTo(8, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(-26, -6);
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(-26, 6);
+        ctx.stroke();
+      } else if (pr.kind === 'dragon_flame') {
+        const pulse = 1 + Math.sin((nowMs - pr.bornMs) * 0.035) * 0.18;
+        ctx.rotate(pr.angle);
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.48)';
+        ctx.beginPath();
+        ctx.ellipse(-4, 0, 30 * pulse, 20 * pulse, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.moveTo(26 * pulse, 0);
+        ctx.lineTo(-10, -14 * pulse);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-10, 14 * pulse);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#FCA5A5';
+        ctx.beginPath();
+        ctx.arc(6, 0, 7 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pr.kind === 'fire') {
+        const pulse = 1 + Math.sin((nowMs - pr.bornMs) * 0.03) * 0.16;
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.42)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 24 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#F97316';
+        ctx.beginPath();
+        ctx.arc(0, 0, 16 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath();
+        ctx.arc(2, 0, 8 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pr.kind === 'ice') {
+        ctx.rotate((nowMs - pr.bornMs) * 0.012);
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.35)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 3.5;
+        for (let i = 0; i < 3; i += 1) {
+          const a = (i * Math.PI) / 3;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * -17, Math.sin(a) * -17);
+          ctx.lineTo(Math.cos(a) * 17, Math.sin(a) * 17);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#38BDF8';
+        ctx.beginPath();
+        ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pr.kind === 'star') {
+        ctx.rotate((nowMs - pr.bornMs) * 0.015);
+        ctx.fillStyle = '#F472B6';
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let i = 0; i < 10; i += 1) {
+          const r = i % 2 === 0 ? 22 : 10;
+          const a = (i * Math.PI) / 5;
+          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (pr.kind === 'ink') {
+        const pulse = 1 + Math.sin((nowMs - pr.bornMs) * 0.03) * 0.14;
+        ctx.rotate(pr.angle);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.36)';
+        ctx.beginPath();
+        ctx.ellipse(-2, 0, 20 * pulse, 15 * pulse, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0F172A';
+        ctx.beginPath();
+        ctx.moveTo(18 * pulse, 0);
+        ctx.quadraticCurveTo(2, -13 * pulse, -14, -7 * pulse);
+        ctx.quadraticCurveTo(-19, 0, -14, 7 * pulse);
+        ctx.quadraticCurveTo(2, 13 * pulse, 18 * pulse, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#64748B';
+        ctx.beginPath();
+        ctx.arc(4, -3, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1E293B';
+        ctx.beginPath();
+        ctx.arc(-20, -6, 3, 0, Math.PI * 2);
+        ctx.arc(-22, 5, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(pr.angle);
+        ctx.strokeStyle = '#34D399';
+        ctx.lineWidth = 10;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(-8, 0, 26, -1.0, 1.0);
+        ctx.stroke();
+        ctx.strokeStyle = '#ECFDF5';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(-6, 0, 28, -0.85, 0.85);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+
+    // 10.4 魔王區域危害（變異毒霧圈、高能雷射束）渲染
+    state.enemyHazards.forEach(function (hz) {
+      ctx.save();
+      if (hz.kind === 'poison_mist') {
+        const hx = Math.round((hz.x - camX) * DRAW_TILE + DRAW_TILE / 2);
+        const hy = Math.round((hz.y - camY) * DRAW_TILE + DRAW_TILE / 2);
+        const rPx = hz.radius * DRAW_TILE;
+        const pulse = 0.92 + 0.08 * Math.sin(nowMs * 0.02);
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.28)';
+        ctx.beginPath();
+        ctx.arc(hx, hy, rPx * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(74, 222, 128, 0.24)';
+        ctx.beginPath();
+        ctx.arc(hx, hy, rPx * 0.65 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      } else if (hz.kind === 'laser_beam') {
+        const x0 = Math.round((hz.x0 - camX) * DRAW_TILE + DRAW_TILE / 2);
+        const y0 = Math.round((hz.y0 - camY) * DRAW_TILE + DRAW_TILE / 2);
+        const x1 = Math.round((hz.x1 - camX) * DRAW_TILE + DRAW_TILE / 2);
+        const y1 = Math.round((hz.y1 - camY) * DRAW_TILE + DRAW_TILE / 2);
+        const fade = Math.max(0.15, (hz.until - nowMs) / 280);
+        ctx.globalAlpha = fade;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#EF4444';
+        ctx.lineWidth = 24;
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.strokeStyle = '#22D3EE';
+        ctx.lineWidth = 12;
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      }
+      ctx.restore();
+    });
+
+    // 10.5 敵方遠程投射物（箭矢／電漿球／孢子彈／流言彈／巨龍散彈火球）渲染
+    const enemyArrowImg = getLoadedImg(propsArt.enemy_arrow);
+    state.enemyProjectiles.forEach(function (epr) {
+      const px = Math.round((epr.x - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const py = Math.round((epr.y - camY) * DRAW_TILE + DRAW_TILE / 2);
+      ctx.save();
+      if (epr.kind === 'spore') {
+        // 地上陰影 + 拋物線離地高度
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.beginPath();
+        ctx.ellipse(px, py + 6, 14, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.translate(px, py - Math.round((epr.arcZ || 0) * DRAW_TILE));
+        const pulse = 1 + Math.sin((nowMs - epr.bornMs) * 0.03) * 0.14;
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.5)';
+        ctx.beginPath(); ctx.arc(0, 0, 20 * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#9333EA';
+        ctx.beginPath(); ctx.arc(0, 0, 14 * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#4ADE80';
+        ctx.beginPath(); ctx.arc(-3, -3, 6 * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        return;
+      }
+      ctx.translate(px, py);
+      if (epr.kind === 'plasma') {
+        const pulse = 1 + Math.sin((nowMs - epr.bornMs) * 0.04) * 0.16;
+        ctx.fillStyle = 'rgba(14, 165, 233, 0.48)';
+        ctx.beginPath(); ctx.arc(0, 0, 22 * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#38BDF8';
+        ctx.beginPath(); ctx.arc(0, 0, 14 * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#E0F2FE';
+        ctx.beginPath(); ctx.arc(0, 0, 7 * pulse, 0, Math.PI * 2); ctx.fill();
+      } else if (epr.kind === 'rumor') {
+        const pulse = 1 + Math.sin((nowMs - epr.bornMs) * 0.035) * 0.15;
+        ctx.rotate(epr.angle);
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.45)';
+        ctx.beginPath(); ctx.ellipse(-3, 0, 22 * pulse, 15 * pulse, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#F97316';
+        ctx.beginPath(); ctx.arc(0, 0, 13 * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath(); ctx.arc(4, 0, 6 * pulse, 0, Math.PI * 2); ctx.fill();
+      } else if (epr.kind === 'dragon_flame') {
+        const pulse = 1 + Math.sin((nowMs - epr.bornMs) * 0.035) * 0.18;
+        ctx.rotate(epr.angle);
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.5)';
+        ctx.beginPath();
+        ctx.ellipse(-4, 0, 28 * pulse, 20 * pulse, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.arc(0, 0, 17 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#F97316';
+        ctx.beginPath();
+        ctx.arc(3, 0, 11 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath();
+        ctx.arc(5, 0, 5.5 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(epr.angle + Math.PI / 2);
+        if (enemyArrowImg) {
+          ctx.drawImage(enemyArrowImg, -20, -20, 40, 40);
+        } else {
+          ctx.strokeStyle = '#92400E';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(0, 16);
+          ctx.lineTo(0, -14);
+          ctx.stroke();
+          ctx.fillStyle = '#EF4444';
+          ctx.fillRect(-5, 10, 10, 6);
+        }
+      }
+      ctx.restore();
+    });
+
+    // 11. 碎葉粒子與漂浮數字
+    state.particles.forEach(function (pt) {
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(Math.round((pt.x - camX) * DRAW_TILE + 36), Math.round((pt.y - camY) * DRAW_TILE + 36), 8, 8);
+    });
+    state.floatTexts.forEach(function (ft) {
+      ctx.save();
+      ctx.font = 'bold 20px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 4;
+      const fx = Math.round((ft.x - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const fy = Math.round((ft.y - camY) * DRAW_TILE);
+      ctx.strokeText(ft.text, fx, fy);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, fx, fy);
+      ctx.restore();
+    });
+  }
+
+  /* ---------- 創角面板與登入 ---------- */
+  function renderCharCreateUI(deltas) {
+    const heroList = getHeroList();
+    const grid = document.getElementById('heroPickerGrid');
+    const art = getArt();
+    if (grid) {
+      grid.innerHTML = heroList.map(function (h) {
+        const pSrc = (art.PORTRAITS && art.PORTRAITS[h.id]) || '';
+        return '<button type="button" class="hero-card ' + (state.draftHeroId === h.id ? 'is-selected' : '') + '" data-pick-hero="' + escapeHtml(h.id) + '">' +
+          '<span class="hero-thumb-box">' + (pSrc ? '<img class="hero-thumb-img" src="' + escapeHtml(pSrc) + '" alt="">' : '🧑') + '</span>' +
+          '<span class="hero-card-meta"><strong class="hero-card-title">' + escapeHtml(h.fullName || h.name) + '</strong><span class="hero-card-sub">' + escapeHtml(h.archetype || h.title || h.desc) + '</span></span>' +
+        '</button>';
+      }).join('');
+    }
+
+    const hDef = getHeroDef(state.draftHeroId);
+    const pImg = document.getElementById('createPortraitImg');
+    const pSrc = (art.PORTRAITS && art.PORTRAITS[state.draftHeroId]) || '';
+    if (pImg) { pImg.src = pSrc; pImg.style.display = pSrc ? 'block' : 'none'; }
+    document.getElementById('createHeroStyleTag').textContent = hDef.archetype || hDef.title || hDef.name;
+
+    const defs = [
+      { key: 'pAtk', name: '⚔️ 攻擊力 (ATK)', spec: state.draftHeroId === 'boy', color: '#F97316' },
+      { key: 'pHp', name: '❤️ 體力愛心 (HP)', spec: state.draftHeroId === 'girl', color: '#10B981' },
+      { key: 'pFocus', name: '⚡ 反應專注 (FOCUS)', spec: state.draftHeroId === 'zhen' || state.draftHeroId === 'boy', color: '#38BDF8' },
+      { key: 'pLuck', name: '🍀 幸運尋寶 (LUCK)', spec: state.draftHeroId === 'girl', color: '#F5C63B' }
+    ];
+    const barsEl = document.getElementById('createStatBars');
+    if (barsEl) {
+      barsEl.innerHTML = defs.map(function (d) {
+        const val = state.draftStats[d.key];
+        const prev = deltas && state.draftPrevStats ? state.draftPrevStats[d.key] : val;
+        const diff = val - prev;
+        const deltaHtml = diff > 0 ? '<span class="reroll-delta is-up">▲+' + diff + '</span>' : (diff < 0 ? '<span class="reroll-delta is-down">▼' + diff + '</span>' : '');
+        const pct = Math.round((val / 8) * 100);
+        const extra = d.key === 'pHp' ? (' (' + ((50 + val * 10) / 20).toFixed(1) + '❤️)') : '';
+        return '<div class="reroll-stat-row">' +
+          '<div class="reroll-stat-top"><span class="reroll-stat-name">' + d.name + (d.spec ? '<span class="spec-tag">★ 專長</span>' : '') + '</span>' +
+          '<span>' + val + ' ★' + extra + deltaHtml + '</span></div>' +
+          '<div class="reroll-bar-track"><div class="reroll-bar-fill ' + (deltas ? 'is-rolling' : '') + '" style="width:' + pct + '%;background:' + d.color + ';"></div></div>' +
+        '</div>';
+      }).join('');
+      if (deltas) {
+        setTimeout(function () {
+          document.querySelectorAll('.reroll-bar-fill.is-rolling').forEach(function (el) { el.classList.remove('is-rolling'); });
+        }, 350);
+      }
+    }
+    const sum = state.draftStats.pAtk + state.draftStats.pHp + state.draftStats.pFocus + state.draftStats.pLuck;
+    document.getElementById('poolBalanceBadge').textContent = '⚖️ 總戰力平衡：' + sum + ' / 20 ★';
+  }
+
+  function showTitlePane(paneId) {
+    const ov = document.getElementById('titleOverlay');
+    if (ov) ov.classList.remove('hidden');
+    ['loginStepPane', 'slotSelectStepPane', 'charCreateStepPane'].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('hidden', id !== paneId);
+    });
+  }
+
+  function renderSlotSelectUI() {
+    const cc = state.classCode || '607';
+    const titleEl = document.getElementById('slotSelectTitle');
+    if (titleEl) titleEl.textContent = '🎓 ' + cc + ' 班 · 座號 ' + state.seatNo + ' 的專屬冒險紀錄室';
+
+    const acc = state.accountRecord || (window.U3_SAVE ? window.U3_SAVE.createEmptyAccount(state.seatNo, state.pinHash, cc) : { slots: {} });
+    const slots = acc.slots || {};
+    const totalLandmarks = listFromCollection(getContent().LANDMARKS).length || 14;
+
+    const confirmBox = document.getElementById('slotConfirmBox');
+    const confirmText = document.getElementById('slotConfirmText');
+    if (confirmBox && confirmText) {
+      if (state.pendingResetAction) {
+        if (state.pendingResetAction.type === 'all') {
+          confirmText.textContent = '⚠️ 確定要清空座號 ' + state.seatNo + ' 的「全部 3 個紀錄檔」嗎？此操作無法復原！';
+        } else {
+          const sid = state.pendingResetAction.slotId;
+          const targetSlot = slots[sid];
+          const heroName = targetSlot && targetSlot.heroBuild ? getHeroDef(targetSlot.heroBuild.heroId).name : '此紀錄檔';
+          const lv = targetSlot && targetSlot.progress ? (targetSlot.progress.level || 1) : 1;
+          confirmText.textContent = '⚠️ 確定要清空「紀錄檔 ' + sid + '（' + heroName + ' Lv.' + lv + '）」嗎？清空後將重新建立角色。';
+        }
+        confirmBox.classList.remove('hidden');
+      } else {
+        confirmBox.classList.add('hidden');
+      }
+    }
+
+    const grid = document.getElementById('slotCardsGrid');
+    if (!grid) return;
+    const art = getArt();
+    const slotIds = ['1', '2', '3'];
+    grid.innerHTML = slotIds.map(function (sid) {
+      const slot = slots[sid];
+      if (!slot || !slot.heroBuild || !slot.heroBuild.buildLocked) {
+        return '<div class="slot-card is-empty">' +
+          '<div class="slot-card-top"><span class="slot-badge">紀錄檔 ' + sid + '</span><span style="font-size:0.74rem;color:#94A3B8;">空白欄位</span></div>' +
+          '<div style="font-size:0.84rem;color:rgba(248,246,238,0.78);line-height:1.45;">尚未建立勇者紀錄，可自由挑選角色與 20★ 能力出發！</div>' +
+          '<div class="slot-card-actions">' +
+            '<button type="button" class="dq-btn dq-btn-primary" data-create-slot="' + sid + '">➕ 建立新勇者紀錄</button>' +
+          '</div>' +
+        '</div>';
+      }
+
+      const hb = slot.heroBuild;
+      const p = slot.progress || {};
+      const heroDef = getHeroDef(hb.heroId);
+      const zoneDef = getZoneDef(p.zone || 'zone_1_energy');
+      const portraitSrc = (art.PORTRAITS && art.PORTRAITS[hb.heroId]) || '';
+      const readCnt = Object.keys(p.readLandmarks || {}).length;
+      const bossCnt = (p.defeatedBosses || []).length;
+      const coins = Number(p.coins || 0);
+
+      return '<div class="slot-card is-filled">' +
+        '<div class="slot-card-top"><span class="slot-badge">紀錄檔 ' + sid + '</span><span class="slot-hero-lv">Lv.' + (p.level || 1) + '</span></div>' +
+        '<div class="slot-hero-row">' +
+          '<div class="slot-avatar-frame">' + (portraitSrc ? '<img src="' + escapeHtml(portraitSrc) + '" alt="' + escapeHtml(heroDef.name) + '">' : '⚔️') + '</div>' +
+          '<div>' +
+            '<div class="slot-hero-name">' + escapeHtml(heroDef.name) + '</div>' +
+            '<div style="font-size:0.74rem;color:#BAE6FD;">📍 ' + escapeHtml(zoneDef.name) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="slot-meta-list">📖 地標 ' + readCnt + '/' + totalLandmarks + ' ・ 👑 Boss ' + bossCnt + '/5<br>🪙 金幣 ' + coins + '</div>' +
+        '<div class="slot-card-actions">' +
+          '<button type="button" class="dq-btn dq-btn-primary" data-play-slot="' + sid + '">▶ 繼續冒險</button>' +
+          '<button type="button" class="dq-btn slot-danger-btn" data-reset-slot="' + sid + '" aria-label="重置紀錄檔 ' + sid + '">🗑️ 重置</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function closeOpeningVideo() {
+    const ov = document.getElementById('openingVideoOverlay');
+    const video = document.getElementById('openingVideoEl');
+    state.openingVideoOpen = false;
+    if (video) {
+      try { video.pause(); video.currentTime = 0; } catch (_e) {}
+    }
+    if (ov) ov.classList.add('hidden');
+    blurActiveControl();
+  }
+
+  function startOpeningVideo(fromInit) {
+    const ov = document.getElementById('openingVideoOverlay');
+    const video = document.getElementById('openingVideoEl');
+    const unmuteBtn = document.getElementById('unmuteOpeningVideoBtn');
+    const playBtn = document.getElementById('playOpeningVideoBtn');
+    if (!ov || !video) return;
+    if (fromInit && window.U3_TEST_MODE) {
+      closeOpeningVideo();
+      return;
+    }
+
+    state.openingVideoOpen = true;
+    ov.classList.remove('hidden');
+    if (unmuteBtn) unmuteBtn.classList.add('hidden');
+    if (playBtn) playBtn.classList.add('hidden');
+    try { video.currentTime = 0; } catch (_e) {}
+
+    if (!video.dataset.u3Bound) {
+      video.dataset.u3Bound = '1';
+      video.addEventListener('ended', closeOpeningVideo);
+      video.addEventListener('error', closeOpeningVideo);
+      video.addEventListener('playing', function () {
+        if (playBtn) playBtn.classList.add('hidden');
+      });
+    }
+
+    video.muted = false;
+    video.volume = 1;
+    let playPromise;
+    try { playPromise = video.play(); } catch (err) { playPromise = Promise.reject(err); }
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(function () {
+        // 瀏覽器阻擋有聲自動播放時，自動降級為靜音自動播放＋顯示「點擊開啟聲音」
+        video.muted = true;
+        if (unmuteBtn) unmuteBtn.classList.remove('hidden');
+        try {
+          const mutedP = video.play();
+          if (mutedP && typeof mutedP.catch === 'function') {
+            mutedP.catch(function () {
+              if (playBtn) playBtn.classList.remove('hidden');
+            });
+          }
+        } catch (_e2) {
+          if (playBtn) playBtn.classList.remove('hidden');
+        }
+      });
+    }
+  }
+
+  function isUnit4PortalUnlocked() {
+    if (state.zoneId !== 'zone_5_future') return false;
+    const zDef = getZoneDef('zone_5_future');
+    const bossId = zDef ? zDef.bossId : 'boss_tech_dragon';
+    return state.defeatedBosses.indexOf(bossId) !== -1;
+  }
+
+  function openWorldIntro() {
+    const ov = document.getElementById('worldIntroOverlay');
+    if (!ov) { AudioEngine.startBgm(); return; }
+    const art = getArt();
+    const heroId = (state.heroBuild && state.heroBuild.heroId) || state.draftHeroId || 'zhen';
+    const pImg = document.getElementById('worldIntroPortrait');
+    const pSrc = (art.PORTRAITS && art.PORTRAITS[heroId]) || '';
+    if (pImg) {
+      pImg.src = pSrc;
+      pImg.style.display = pSrc ? 'block' : 'none';
+    }
+    state.worldIntroActive = true;
+    state.keysDown = {};
+    state.tapNudge = null;
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    ov.classList.remove('hidden');
+    const btn = document.getElementById('startAdventureBtn');
+    if (btn) setTimeout(function () { try { btn.focus(); } catch (_e) {} }, 40);
+  }
+
+  function resetViewportScroll() {
+    try {
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+      const gv = document.querySelector('.game-viewport');
+      if (gv) gv.scrollTop = 0;
+    } catch (_e) {}
+  }
+
+  function closeWorldIntro() {
+    const ov = document.getElementById('worldIntroOverlay');
+    state.worldIntroActive = false;
+    if (ov) ov.classList.add('hidden');
+    resetViewportScroll();
+    if (state.started) AudioEngine.startBgm();
+    blurActiveControl();
+  }
+
+  function openUnit4PortalOverlay() {
+    const ov = document.getElementById('unit4PortalOverlay');
+    if (!ov) return;
+    const dropBanner = document.getElementById('unit4DragonDropBanner');
+    const equipBtn = document.getElementById('equipDragonSetBtn');
+    const hasDragonDrop = state.defeatedBosses.indexOf('boss_tech_dragon') !== -1 || state.inventory.indexOf('eq_wpn_black_dragon_sword') !== -1;
+    if (dropBanner) dropBanner.classList.toggle('hidden', !hasDragonDrop);
+    if (equipBtn) equipBtn.classList.toggle('hidden', !hasDragonDrop);
+    state.unit4PortalOpen = true;
+    state.unit4PortalLatch = true;
+    state.keysDown = {};
+    state.tapNudge = null;
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    AudioEngine.playVictory();
+    ov.classList.remove('hidden');
+  }
+
+  function closeUnit4PortalOverlay() {
+    const ov = document.getElementById('unit4PortalOverlay');
+    state.unit4PortalOpen = false;
+    if (ov) ov.classList.add('hidden');
+    blurActiveControl();
+  }
+
+  function returnToSlotHome() {
+    if (state.started) saveProgress(true);
+    if (window.U3_SAVE) window.U3_SAVE.stopAutoSaveLoop();
+    AudioEngine.stopBgm();
+    closeWorldIntro();
+    closeUnit4PortalOverlay();
+    state.unit4PortalLatch = false;
+    closeModal();
+    state.battle = null;
+    renderBattleOverlay();
+    state.dialog = null;
+    renderDialog();
+    state.activeLandmark = null;
+    clearTimeout(state.landmarkUnlockTimer);
+    const lmOv = document.getElementById('landmarkOverlay');
+    if (lmOv) lmOv.classList.add('hidden');
+    if (typeof state.resetAnalog === 'function') state.resetAnalog();
+    state.keysDown = {};
+    state.tapNudge = null;
+    state.started = false;
+    state.pendingResetAction = null;
+    blurActiveControl();
+    resetViewportScroll();
+    showTitlePane('slotSelectStepPane');
+    renderSlotSelectUI();
+    showToast('🏠 已安全存檔並返回個人冒險紀錄室！');
+  }
+
+  function enterGameWithCurrentState() {
+    state.started = true;
+    state.drops = [];
+    state.projectiles = [];
+    clearEnemyAttacks();
+    state.particles = [];
+    state.ripples = [];
+    state.floatTexts = [];
+    state.lockedPortalLatch = null;
+    state.unit4PortalLatch = false;
+    closeUnit4PortalOverlay();
+    composeHeroSprites();
+    document.getElementById('titleOverlay').classList.add('hidden');
+    const zMap = window.U3_MAPS.getZoneMap(state.zoneId);
+    state.zoneLandmarks = buildZoneLandmarks(state.zoneId);
+    state.zoneNpcs = buildZoneNpcs(state.zoneId);
+    state.zoneProps = (zMap.props || []).map(function (p) { return { id: p.id, type: p.type, x: p.x, y: p.y, cut: false }; });
+    state.zoneChests = (zMap.chests || []).map(function (c) {
+      return { id: c.id, x: c.x, y: c.y, coins: c.coins || 35, opened: state.openedChests.indexOf(c.id) !== -1 };
+    });
+    state.zoneMonsters = spawnZoneMonsters(state.zoneId);
+    ensureHeroUnstuck();
+    bakeZoneTerrain(state.zoneId);
+    updateHud();
+    blurActiveControl();
+    resetViewportScroll();
+    window.U3_SAVE.startAutoSaveLoop(buildSaveRecord);
+    openWorldIntro();
+  }
+
+  function setTestMenuOpen(open) {
+    const drawer = document.getElementById('testMenuDrawer');
+    const toggle = document.getElementById('testMenuToggleBtn');
+    if (drawer) drawer.classList.toggle('hidden', !open);
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggle.textContent = open ? '▴ 收合選單' : '▾ 測試選單';
+    }
+  }
+
+  /* ---------- 虛擬搖桿與事件綁定 ---------- */
+  function setupControls() {
+    const analogWrap = document.querySelector('.analog-joystick');
+    const analogBase = document.getElementById('analogBase');
+    const analogKnob = document.getElementById('analogKnob');
+    const dirEls = {
+      up: document.getElementById('analogDirUp'),
+      down: document.getElementById('analogDirDown'),
+      left: document.getElementById('analogDirLeft'),
+      right: document.getElementById('analogDirRight')
+    };
+
+    function resetAnalog() {
+      state.joyVec = { x: 0, y: 0 };
+      if (analogKnob) {
+        analogKnob.classList.remove('is-dragging');
+        analogKnob.style.transform = 'translate(0px, 0px)';
+      }
+      Object.keys(dirEls).forEach(function (k) { if (dirEls[k]) dirEls[k].classList.remove('is-active'); });
+    }
+    state.resetAnalog = resetAnalog;
+
+    const analogTarget = analogWrap || analogBase;
+    if (analogTarget) {
+      analogTarget.addEventListener('touchstart', function (ev) { ev.preventDefault(); }, { passive: false });
+      analogTarget.addEventListener('touchmove', function (ev) { ev.preventDefault(); }, { passive: false });
+    }
+
+    if (analogBase && analogTarget) {
+      let activePid = null;
+      let downAtMs = 0;
+      function handleMove(cx, cy, isDown) {
+        const rect = analogBase.getBoundingClientRect();
+        const dx = cx - (rect.left + rect.width / 2);
+        const dy = cy - (rect.top + rect.height / 2);
+        const maxR = rect.width * 0.34;
+        const dist = Math.hypot(dx, dy);
+        const scale = dist > maxR ? maxR / dist : 1;
+        if (analogKnob) analogKnob.style.transform = 'translate(' + (dx * scale) + 'px,' + (dy * scale) + 'px)';
+        if (dist < 5) {
+          state.joyVec = { x: 0, y: 0 };
+          Object.keys(dirEls).forEach(function (k) { if (dirEls[k]) dirEls[k].classList.remove('is-active'); });
+          return;
+        }
+        const vx = dx / Math.max(1, dist);
+        const vy = dy / Math.max(1, dist);
+        state.joyVec = { x: vx, y: vy };
+        if (isDown) {
+          state.tapNudge = { vx: vx, vy: vy, until: performance.now() + 180 };
+        }
+        const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        Object.keys(dirEls).forEach(function (k) { if (dirEls[k]) dirEls[k].classList.toggle('is-active', k === dir); });
+      }
+      analogTarget.addEventListener('pointerdown', function (ev) {
+        ev.preventDefault();
+        if (activePid !== null && activePid !== ev.pointerId) resetAnalog();
+        activePid = ev.pointerId;
+        downAtMs = performance.now();
+        try { analogTarget.setPointerCapture(ev.pointerId); } catch (_e) {}
+        if (analogKnob) analogKnob.classList.add('is-dragging');
+        handleMove(ev.clientX, ev.clientY, true);
+      });
+      window.addEventListener('pointermove', function (ev) {
+        if (activePid !== null && ev.pointerId === activePid) handleMove(ev.clientX, ev.clientY, false);
+      });
+      function endAnalog(ev) {
+        if (activePid === null || (ev && ev.pointerId !== undefined && ev.pointerId !== activePid)) return;
+        activePid = null;
+        if (performance.now() - downAtMs >= 160) state.tapNudge = null;
+        resetAnalog();
+      }
+      window.addEventListener('pointerup', endAnalog);
+      window.addEventListener('pointercancel', endAnalog);
+      analogTarget.addEventListener('lostpointercapture', function (ev) {
+        if (activePid !== null && ev.pointerId === activePid) { activePid = null; resetAnalog(); }
+      });
+      window.addEventListener('blur', function () { activePid = null; state.keysDown = {}; resetAnalog(); });
+      document.addEventListener('visibilitychange', function () { if (document.hidden) { activePid = null; state.keysDown = {}; resetAnalog(); } });
+    }
+
+    const moveCodes = { ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', KeyW: 'KeyW', KeyS: 'KeyS', KeyA: 'KeyA', KeyD: 'KeyD' };
+    const keyFallback = { ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', w: 'KeyW', W: 'KeyW', s: 'KeyS', S: 'KeyS', a: 'KeyA', A: 'KeyA', d: 'KeyD', D: 'KeyD' };
+    window.addEventListener('keydown', function (ev) {
+      const activeTag = (document.activeElement && document.activeElement.tagName) || '';
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+
+      if (state.openingVideoOpen) {
+        if (!ev.repeat && (ev.code === 'Escape' || ev.code === 'Enter' || ev.key === 'Escape' || ev.key === 'Enter')) {
+          ev.preventDefault();
+          closeOpeningVideo();
+        }
+        return;
+      }
+      if (state.worldIntroActive) {
+        if (!ev.repeat && (ev.code === 'Space' || ev.code === 'Enter' || ev.key === ' ' || ev.key === 'Enter')) {
+          ev.preventDefault();
+          closeWorldIntro();
+        }
+        return;
+      }
+      if (state.unit4PortalOpen) {
+        if (!ev.repeat && ev.code === 'Escape') {
+          ev.preventDefault();
+          closeUnit4PortalOverlay();
+        }
+        return;
+      }
+
+      const mapped = moveCodes[ev.code] || keyFallback[ev.key];
+      if (mapped) {
+        if (state.started && !state.battle && !state.dialog && !state.activeLandmark && !state.modalType) {
+          ev.preventDefault();
+          state.keysDown[mapped] = true;
+        }
+        return;
+      }
+      if (ev.repeat) return;
+      if (ev.code === 'Space' || ev.code === 'Enter' || ev.key === ' ' || ev.key === 'Enter') {
+        if (state.started && !state.battle && !state.modalType) { ev.preventDefault(); handleActionA(); }
+      } else if ((ev.code === 'KeyE' || ev.key === 'e' || ev.key === 'E') && state.started && !state.battle) {
+        openModal('equip');
+      } else if (ev.code === 'Escape' && state.modalType) {
+        closeModal();
+      } else if (ev.code === 'Escape' && window.U3_TEST_MODE) {
+        setTestMenuOpen(false);
+      }
+    });
+    window.addEventListener('keyup', function (ev) {
+      const mapped = moveCodes[ev.code] || keyFallback[ev.key];
+      if (mapped) delete state.keysDown[mapped];
+      delete state.keysDown[ev.code];
+    });
+
+    const canvas = document.getElementById('gameCanvas');
+    if (canvas) {
+      canvas.addEventListener('mousemove', function (ev) {
+        if (!state.started || state.worldIntroActive || state.unit4PortalOpen || state.battle || state.dialog || state.activeLandmark) return;
+        const lm = hitTestLandmarkAtClient(canvas, ev.clientX, ev.clientY);
+        state.hoverLandmarkId = lm ? lm.id : null;
+        let overU4 = false;
+        if (!lm && isUnit4PortalUnlocked()) {
+          const pt = clientToCanvasCoords(canvas, ev.clientX, ev.clientY);
+          const cam = getCameraPos(state.px, state.py);
+          const wx = pt.x / DRAW_TILE + cam.camX;
+          const wy = pt.y / DRAW_TILE + cam.camY;
+          overU4 = Math.hypot(wx - (UNIT4_PORTAL_POS.x + 0.5), wy - (UNIT4_PORTAL_POS.y + 0.5)) <= 0.85;
+        }
+        canvas.style.cursor = (lm || overU4) ? 'pointer' : 'default';
+      });
+      canvas.addEventListener('click', function (ev) {
+        if (!state.started || state.worldIntroActive || state.unit4PortalOpen || state.battle || state.activeLandmark || state.modalType) return;
+        if (state.dialog) { advanceDialog(); return; }
+        const lmHit = hitTestLandmarkAtClient(canvas, ev.clientX, ev.clientY);
+        if (lmHit) { openLandmarkCard(lmHit); return; }
+
+        // 點擊第五區「第四單元傳送點」開啟 Coming Soon 過場
+        const pt = clientToCanvasCoords(canvas, ev.clientX, ev.clientY);
+        const cam = getCameraPos(state.px, state.py);
+        const wx = pt.x / DRAW_TILE + cam.camX;
+        const wy = pt.y / DRAW_TILE + cam.camY;
+        if (isUnit4PortalUnlocked() && Math.hypot(wx - (UNIT4_PORTAL_POS.x + 0.5), wy - (UNIT4_PORTAL_POS.y + 0.5)) <= 0.9) {
+          openUnit4PortalOverlay();
+          return;
+        }
+
+        // 點擊視野內的 NPC 或寶箱若在身邊則互動，否則朝點擊處揮劍
+        const dx = wx - state.px - 0.5;
+        const dy = wy - state.py - 0.5;
+        state.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        handleActionA();
+      });
+    }
+
+    document.getElementById('loginForm').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      const rawClassEl = document.getElementById('playerClassInput');
+      const classCode = window.U3_SAVE.normalizeClassCode(rawClassEl ? rawClassEl.value : '607');
+      if (rawClassEl) rawClassEl.value = classCode;
+      const seat = window.U3_SAVE.normalizeSeatNo(document.getElementById('playerSeatInput').value);
+      const pin = String(document.getElementById('playerPinInput').value || '').trim();
+      const errEl = document.getElementById('loginErrorMsg');
+      errEl.classList.add('hidden');
+
+      if (!/^[A-Z0-9_-]{3,8}$/.test(classCode)) { errEl.textContent = '班級代碼須為 3～8 碼英文或數字（如 607、601）'; errEl.classList.remove('hidden'); return; }
+      if (!seat) { errEl.textContent = '請輸入有效座號（01～40，測試可用 99）'; errEl.classList.remove('hidden'); return; }
+      if (!/^\d{4}$/.test(pin)) { errEl.textContent = 'PIN 碼須為 4 位數字（例：1234）'; errEl.classList.remove('hidden'); return; }
+
+      const btn = document.getElementById('loginSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在比對雲端進度…';
+
+      const pinHash = window.U3_SAVE.hashPin(seat, pin, classCode);
+      window.U3_SAVE.loadStudentStateOnce(seat, classCode).then(function (res) {
+        btn.disabled = false;
+        btn.innerHTML = '<span class="dq-cursor" aria-hidden="true">▶</span>讀取進度 ／ 進入創角';
+
+        if (res.record && res.record.pinHash && res.record.pinHash !== pinHash) {
+          errEl.textContent = classCode + ' 班座號 ' + seat + ' 的 4 位數 PIN 碼不正確，請重新輸入！';
+          errEl.classList.remove('hidden');
+          return;
+        }
+
+        const acc = res.record || window.U3_SAVE.createEmptyAccount(seat, pinHash, classCode);
+        if (!acc.pinHash) acc.pinHash = pinHash;
+        acc.classCode = classCode;
+        state.accountRecord = acc;
+        state.classCode = classCode;
+        state.teacherClassCode = classCode;
+        state.seatNo = seat;
+        state.pinHash = acc.pinHash;
+        state.pendingResetAction = null;
+        window.U3_SAVE.saveNowLocal(acc);
+
+        const badge = document.getElementById('coverClassBadge');
+        if (badge) badge.textContent = classCode + ' 班專屬';
+
+        showTitlePane('slotSelectStepPane');
+        renderSlotSelectUI();
+        showToast(res.record ? ('☁️ 歡迎回來，' + classCode + ' 班座號 ' + seat + '！') : ('🎓 已為 ' + classCode + ' 班座號 ' + seat + ' 建立冒險紀錄室！'));
+      });
+    });
+
+    document.getElementById('heroPickerGrid').addEventListener('click', function (ev) {
+      const btn = ev.target.closest('[data-pick-hero]');
+      if (!btn) return;
+      state.draftHeroId = btn.getAttribute('data-pick-hero');
+      state.draftPrevStats = Object.assign({}, state.draftStats);
+      state.draftStats = rollBalancedStats(state.draftHeroId);
+      AudioEngine.playCursor();
+      renderCharCreateUI(true);
+    });
+
+    document.getElementById('rerollStatsBtn').addEventListener('click', function () {
+      const now = Date.now();
+      if (now - state.lastRerollMs < 150) return;
+      state.lastRerollMs = now;
+      state.draftPrevStats = Object.assign({}, state.draftStats);
+      state.draftStats = rollBalancedStats(state.draftHeroId);
+      AudioEngine.playCursor();
+      renderCharCreateUI(true);
+    });
+
+    document.getElementById('recommendStatsBtn').addEventListener('click', function () {
+      const rec = RECOMMENDED_20_MAP[state.draftHeroId] || [5, 5, 5, 5];
+      state.draftPrevStats = Object.assign({}, state.draftStats);
+      state.draftStats = { pAtk: rec[0], pHp: rec[1], pFocus: rec[2], pLuck: rec[3] };
+      AudioEngine.playCodex();
+      renderCharCreateUI(true);
+    });
+
+    document.getElementById('backToLoginBtn').addEventListener('click', function () {
+      showTitlePane('slotSelectStepPane');
+      renderSlotSelectUI();
+    });
+
+    document.getElementById('logoutToLoginBtn').addEventListener('click', function () {
+      state.accountRecord = null;
+      state.seatNo = '';
+      state.pinHash = '';
+      state.pendingResetAction = null;
+      const pinEl = document.getElementById('playerPinInput');
+      if (pinEl) pinEl.value = '';
+      showTitlePane('loginStepPane');
+    });
+
+    document.getElementById('resetAllSlotsBtn').addEventListener('click', function () {
+      state.pendingResetAction = { type: 'all' };
+      AudioEngine.playCursor();
+      renderSlotSelectUI();
+    });
+
+    document.getElementById('cancelResetActionBtn').addEventListener('click', function () {
+      state.pendingResetAction = null;
+      AudioEngine.playCursor();
+      renderSlotSelectUI();
+    });
+
+    document.getElementById('confirmResetActionBtn').addEventListener('click', function () {
+      const act = state.pendingResetAction;
+      if (!act || !window.U3_SAVE) return;
+      state.pendingResetAction = null;
+      if (act.type === 'all') {
+        window.U3_SAVE.resetAllSlots(state.seatNo, state.accountRecord, state.classCode).then(function (acc) {
+          if (acc) state.accountRecord = acc;
+          renderSlotSelectUI();
+          showToast('🗑️ 已清空 ' + state.classCode + ' 班座號 ' + state.seatNo + ' 全部 3 個紀錄檔！');
+        });
+      } else if (act.type === 'slot') {
+        window.U3_SAVE.resetSlot(state.seatNo, act.slotId, state.accountRecord, state.classCode).then(function (acc) {
+          if (acc) state.accountRecord = acc;
+          renderSlotSelectUI();
+          showToast('🗑️ 已重置紀錄檔 ' + act.slotId + '！');
+        });
+      }
+    });
+
+    document.getElementById('slotCardsGrid').addEventListener('click', function (ev) {
+      const createBtn = ev.target.closest('[data-create-slot]');
+      if (createBtn) {
+        const sid = createBtn.getAttribute('data-create-slot');
+        state.activeSlotId = sid;
+        state.pendingResetAction = null;
+        state.draftHeroId = 'zhen';
+        state.draftStats = rollBalancedStats('zhen');
+        state.draftPrevStats = null;
+        AudioEngine.playCursor();
+        showTitlePane('charCreateStepPane');
+        document.getElementById('charCreateWelcomeLabel').textContent = '🎭 ' + state.classCode + ' 班 · 座號 ' + state.seatNo + '・紀錄檔 ' + sid + ' 新勇者！請選角與骰出均衡能力';
+        renderCharCreateUI(false);
+        return;
+      }
+
+      const playBtn = ev.target.closest('[data-play-slot]');
+      if (playBtn) {
+        const sid = playBtn.getAttribute('data-play-slot');
+        const slot = state.accountRecord && state.accountRecord.slots && state.accountRecord.slots[sid];
+        if (!slot) return;
+        state.activeSlotId = sid;
+        state.pendingResetAction = null;
+        applySlotRecord(slot, state.seatNo, state.pinHash, state.classCode);
+        window.U3_SAVE.markLoadReady();
+        AudioEngine.playVictory();
+        enterGameWithCurrentState();
+        showToast('🚀 已載入紀錄檔 ' + sid + '，繼續冒險！');
+        return;
+      }
+
+      const resetBtn = ev.target.closest('[data-reset-slot]');
+      if (resetBtn) {
+        const sid = resetBtn.getAttribute('data-reset-slot');
+        state.pendingResetAction = { type: 'slot', slotId: sid };
+        AudioEngine.playCursor();
+        renderSlotSelectUI();
+      }
+    });
+
+    document.getElementById('confirmStartBtn').addEventListener('click', function () {
+      if (!validateStats20(state.draftStats)) { showToast('⚠️ 能力點數校驗異常'); return; }
+      state.heroBuild = { heroId: state.draftHeroId, stats: Object.assign({}, state.draftStats), buildLocked: true, lockedAt: Date.now() };
+      state.level = 1; state.exp = 0; state.hp = getMaxHp(); state.magic = 0; state.coins = 30;
+      state.zoneId = 'zone_1_energy'; state.px = 2; state.py = 4;
+      state.equipped = { head: null, weapon: null, offhand: null, cape: null, aura: null };
+      state.inventory = []; state.defeatedBosses = []; state.openedChests = []; state.readLandmarks = {}; state.questionStats = {};
+      state.slowReadMode = false; state.totalAnswered = 0; state.totalCorrect = 0; state.correctStreak = 0; state.recentQIds = [];
+      window.U3_SAVE.markLoadReady();
+      enterGameWithCurrentState();
+      saveProgress(true);
+      showToast('🚀 紀錄檔 ' + state.activeSlotId + ' 已鎖定出發！按 [A] 或空白鍵揮劍冒險！');
+    });
+
+    document.addEventListener('click', function (ev) {
+      if (window.U3_TEST_MODE && !ev.target.closest('#teacherTestBar')) {
+        setTestMenuOpen(false);
+      }
+      const target = ev.target.closest('button');
+      if (!target) { if (ev.target.id === 'modalBackdrop') closeModal(); return; }
+      const id = target.id;
+      if (id === 'btnA') { blurActiveControl(); handleActionA(); }
+      else if (id === 'btnB') {
+        blurActiveControl();
+        if (state.modalType) closeModal();
+        else if (state.started && !state.battle) openModal('codex');
+      } else if (id === 'openEquipBtn' && state.started) openModal('equip');
+      else if (id === 'openCodexBtn' && state.started) openModal('codex');
+      else if (id === 'zoneWarpBtn' && state.started) openModal('warp');
+      else if ((id === 'returnHomeTopBtn' || id === 'returnHomeCodexBtn') && state.started) returnToSlotHome();
+      else if (id === 'openTeacherBtn' || id === 'openTeacherFromTitleBtn') openModal('teacher');
+      else if (id === 'openSaveCodeFromTitleBtn' || id === 'openSaveCodeInModalBtn') openModal('savecode');
+      else if (id === 'skipOpeningVideoBtn') closeOpeningVideo();
+      else if (id === 'replayOpeningVideoBtn') startOpeningVideo(false);
+      else if (id === 'unmuteOpeningVideoBtn') {
+        const video = document.getElementById('openingVideoEl');
+        if (video) {
+          video.muted = false;
+          video.volume = 1;
+          video.play().catch(function () {});
+        }
+        target.classList.add('hidden');
+        const pb = document.getElementById('playOpeningVideoBtn');
+        if (pb) pb.classList.add('hidden');
+      } else if (id === 'playOpeningVideoBtn') {
+        const video = document.getElementById('openingVideoEl');
+        const ub = document.getElementById('unmuteOpeningVideoBtn');
+        if (video) {
+          video.muted = false;
+          video.volume = 1;
+          video.play().catch(function () {
+            video.muted = true;
+            if (ub) ub.classList.remove('hidden');
+            return video.play();
+          }).catch(function () {});
+        }
+        target.classList.add('hidden');
+      } else if (id === 'startAdventureBtn') closeWorldIntro();
+      else if (id === 'stayUnit3Btn') closeUnit4PortalOverlay();
+      else if (id === 'equipDragonSetBtn') {
+        equipDragonSet();
+        closeUnit4PortalOverlay();
+        showToast('🔥 已穿戴全套【黑龍套裝】！揮劍可釋放紅色龍焰！');
+      }
+      else if (id === 'unit4ReturnHomeBtn') { closeUnit4PortalOverlay(); returnToSlotHome(); }
+      else if (id === 'testMenuToggleBtn' && window.U3_TEST_MODE) {
+        const drawer = document.getElementById('testMenuDrawer');
+        const nextOpen = drawer ? drawer.classList.contains('hidden') : false;
+        setTestMenuOpen(nextOpen);
+      } else if ((id === 'testQuickEnterBtn' || target.hasAttribute('data-test-quick-enter')) && window.U3_TEST_MODE) {
+        ensureTestSandboxStarted();
+        setTestMenuOpen(false);
+        blurActiveControl();
+        showToast('🧪 已一鍵進入教師開發測試沙盒！');
+      } else if (id === 'testWarpBossBtn' && window.U3_TEST_MODE) {
+        ensureTestSandboxStarted();
+        const boss = state.zoneMonsters.find(function (m) { return m.isBoss && !m.defeated; });
+        if (boss) {
+          const candX = isPosFreeForHero(boss.x + 1, boss.y) ? boss.x + 1 : (isPosFreeForHero(boss.x - 1, boss.y) ? boss.x - 1 : boss.x);
+          state.px = candX;
+          state.py = boss.y;
+          state.dir = candX >= boss.x ? 'left' : 'right';
+          showToast('👑 已傳送至「' + boss.def.name + '」身旁！');
+        } else {
+          showToast('ℹ️ 本區魔王已擊敗，可按「測試擊敗本區魔王」或切換其他關卡');
+        }
+        setTestMenuOpen(false);
+        blurActiveControl();
+      } else if (id === 'testDefeatBossBtn' && window.U3_TEST_MODE) {
+        ensureTestSandboxStarted();
+        const boss = state.zoneMonsters.find(function (m) { return m.isBoss && !m.defeated; });
+        if (boss) {
+          applyDamageAndKnockbackToMonster(boss, boss.hp + 999, true, '🧪 測試必殺');
+        } else if (state.zoneId === 'zone_5_future') {
+          grantDragonSetRewards();
+          updateHud();
+          saveProgress(false);
+          openUnit4PortalOverlay();
+        } else {
+          showToast('✅ 本區魔王已擊敗！');
+        }
+        setTestMenuOpen(false);
+        blurActiveControl();
+      } else if (id === 'testHealCoinsBtn' && window.U3_TEST_MODE) {
+        ensureTestSandboxStarted();
+        state.hp = getMaxHp();
+        state.coins += 500;
+        updateHud();
+        showToast('❤️ 已補滿體力並 +500 金幣！');
+        setTestMenuOpen(false);
+        blurActiveControl();
+      } else if (target.hasAttribute('data-test-zone') && window.U3_TEST_MODE) {
+        ensureTestSandboxStarted();
+        closeModal();
+        const zid = target.getAttribute('data-test-zone');
+        if (zid && zid !== state.zoneId) enterZone(zid, 'next');
+        showToast('🧪 已切換至 ' + (getZoneDef(zid).name || zid));
+        setTestMenuOpen(false);
+        blurActiveControl();
+      }
+      else if (id === 'modalCloseBtn') closeModal();
+      else if (id === 'landmarkConfirmBtn') confirmLandmarkCard();
+      else if (id === 'landmarkTtsBtn' && state.activeLandmark) {
+        speakText(state.activeLandmark.title + '。' + state.activeLandmark.summary + '。優點：' + state.activeLandmark.pros + '。挑戰：' + state.activeLandmark.cons);
+      } else if (id === 'dialogTtsBtn' && state.dialog) speakText(state.dialog.pages[state.dialog.idx]);
+      else if (id === 'audioToggleBtn') { AudioEngine.sfxEnabled = !AudioEngine.sfxEnabled; target.textContent = AudioEngine.sfxEnabled ? '🔊 音效開' : '🔇 音效關'; blurActiveControl(); }
+      else if (id === 'bgmToggleBtn') {
+        AudioEngine.bgmEnabled = !AudioEngine.bgmEnabled;
+        target.textContent = AudioEngine.bgmEnabled ? '🎵 配樂開' : '🎵 配樂關';
+        if (AudioEngine.bgmEnabled) AudioEngine.startBgm(); else AudioEngine.stopBgm();
+        blurActiveControl();
+      } else if (id === 'quickHealBtn' && state.started) {
+        blurActiveControl();
+        if (state.hp >= getMaxHp()) { showToast('❤️ 愛心已是滿值囉！'); return; }
+        if (state.coins < 25) { showToast('🪙 金幣不足（需 25 金幣）'); return; }
+        state.coins -= 25;
+        state.hp = Math.min(getMaxHp(), state.hp + 40);
+        AudioEngine.playPickup();
+        updateHud();
+        saveProgress(false);
+        showToast('🔋 回復 +2 顆愛心（+40 HP）！');
+      } else if (id === 'battleTtsBtn' && state.battle && state.battle.q) speakText(state.battle.q.stem);
+      else if (id === 'slowReadToggleBtn' && state.battle) { state.slowReadMode = !state.slowReadMode; saveProgress(false); renderBattleOverlay(); }
+      else if (id === 'battleFleeBtn' && state.battle) {
+        if (state.battle.monObj && state.battle.monObj.iceSlowPending) {
+          state.battle.monObj.slowUntil = performance.now() + 3000;
+          state.battle.monObj.iceSlowPending = false;
+        }
+        state.invulnUntil = performance.now() + 1000;
+        state.battle = null;
+        renderBattleOverlay();
+      } else if (id === 'useMagnifierBtn' && state.battle) {
+        const b = state.battle;
+        b.usedMagnifier = true;
+        const wrongs = [];
+        b.shuffledOpts.forEach(function (txt, idx) { if (!verifyAnswerWithHash(b.q, txt)) wrongs.push(idx); });
+        b.eliminatedIdx = shuffleArray(wrongs).slice(0, 2);
+        renderBattleOverlay();
+      } else if (id === 'battleContinueBtn' && state.battle) {
+        if (state.battle.monObj && state.battle.monObj.iceSlowPending) {
+          state.battle.monObj.slowUntil = performance.now() + 3000;
+          state.battle.monObj.iceSlowPending = false;
+        }
+        state.invulnUntil = performance.now() + 1500;
+        state.battle = null;
+        renderBattleOverlay();
+      } else if (id === 'battleDefeatReviveBtn') {
+        state.battle = null;
+        const zMap = window.U3_MAPS.getZoneMap(state.zoneId);
+        state.px = zMap.spawn.x;
+        state.py = zMap.spawn.y;
+        state.hp = getMaxHp();
+        state.invulnUntil = performance.now() + 1500;
+        updateHud();
+        renderBattleOverlay();
+      } else if (id === 'copySaveCodeBtn') {
+        const ta = document.getElementById('exportSaveText');
+        if (ta) { ta.select(); try { navigator.clipboard.writeText(ta.value); } catch (_e) {} showToast('📋 已複製存檔碼！'); }
+      } else if (id === 'doImportSaveBtn') {
+        const txt = (document.getElementById('importSaveText') || {}).value;
+        try {
+          const imp = window.U3_SAVE.importSaveCode(
+            txt,
+            state.started ? state.seatNo : '',
+            state.started ? state.activeSlotId : '',
+            state.started ? state.pinHash : '',
+            state.started ? state.classCode : ''
+          );
+          state.accountRecord = imp.accountRec;
+          state.activeSlotId = imp.slotId;
+          applySlotRecord(imp.slotRecord, imp.accountRec.seatNo, imp.accountRec.pinHash, imp.accountRec.classCode);
+          window.U3_SAVE.markLoadReady();
+          closeModal();
+          enterGameWithCurrentState();
+          saveProgress(true);
+          showToast('✅ 存檔碼已匯入至 ' + imp.accountRec.classCode + ' 班座號 ' + imp.accountRec.seatNo + ' 紀錄檔 ' + imp.slotId + '！');
+        } catch (err) { showToast('❌ ' + err.message); }
+      } else if (id === 'teacherLoadClassBtn') {
+        const inp = document.getElementById('teacherClassInput');
+        const nextCc = window.U3_SAVE ? window.U3_SAVE.resolveClassCode(inp ? inp.value : '607') : '607';
+        state.teacherClassCode = nextCc;
+        renderModal();
+      } else if (id === 'exportCsvBtn') {
+        const tc = state.teacherClassCode || state.classCode || '607';
+        const csv = window.U3_SAVE.exportClassCsv(window.__U3_LAST_STUDENTS || [], tc);
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = tc + '班_社會第三單元_勇者ARPG進度表.csv'; a.click();
+        URL.revokeObjectURL(url);
+      } else if (id === 'dismissPortraitOverlayBtn') document.body.classList.add('allow-portrait-preview');
+      else if (id === 'tryLandscapeLockBtn') {
+        if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function () {});
+        if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () {});
+        document.body.classList.add('allow-portrait-preview');
+      } else if (target.hasAttribute('data-opt-idx')) handleBattleAnswer(Number(target.getAttribute('data-opt-idx')));
+      else if (target.hasAttribute('data-buy-id')) {
+        const eq = getEquipDef(target.getAttribute('data-buy-id'));
+        if (eq && !eq.bossDropOnly && state.coins >= eq.price) {
+          state.coins -= eq.price;
+          if (state.inventory.indexOf(eq.id) === -1) state.inventory.push(eq.id);
+          state.equipped[eq.slot] = eq.id;
+          state.hp = Math.min(getMaxHp(), state.hp + Number(eq.hpBonus || 0));
+          composeHeroSprites();
+          AudioEngine.playVictory();
+          updateHud();
+          saveProgress(true);
+          renderModal();
+        }
+      } else if (target.hasAttribute('data-switch-hero-id')) {
+        const nextId = target.getAttribute('data-switch-hero-id');
+        const nextHero = getHeroList().find(function (h) { return h.id === nextId; });
+        if (nextHero && state.heroBuild && state.heroBuild.heroId !== nextHero.id) {
+          state.heroBuild.heroId = nextHero.id;
+          composeHeroSprites();
+          AudioEngine.playCursor();
+          updateHud();
+          saveProgress(true);
+          renderModal();
+          showToast('⚔️ 已切換為「' + (nextHero.fullName || nextHero.name) + '」出戰！');
+        }
+      } else if (target.hasAttribute('data-equip-id')) {
+        const eq = getEquipDef(target.getAttribute('data-equip-id'));
+        if (eq) { state.equipped[eq.slot] = eq.id; state.hp = Math.min(getMaxHp(), state.hp); composeHeroSprites(); AudioEngine.playCursor(); updateHud(); saveProgress(true); renderModal(); }
+      } else if (target.hasAttribute('data-unequip-id')) {
+        const eq = getEquipDef(target.getAttribute('data-unequip-id'));
+        if (eq && state.equipped[eq.slot] === eq.id) { state.equipped[eq.slot] = null; state.hp = Math.min(getMaxHp(), state.hp); composeHeroSprites(); AudioEngine.playCursor(); updateHud(); saveProgress(true); renderModal(); }
+      } else if (target.hasAttribute('data-codex-tab')) { state.modalTab = target.getAttribute('data-codex-tab'); renderModal(); }
+      else if (target.hasAttribute('data-warp-zone')) {
+        const zid = target.getAttribute('data-warp-zone');
+        closeModal();
+        if (zid !== state.zoneId) enterZone(zid, 'next');
+      }
+    });
+
+    document.getElementById('dialogBox').addEventListener('click', function (ev) {
+      if (ev.target && ev.target.closest('.dialog-controls')) return;
+      advanceDialog();
+    });
+  }
+
+  function ensureTestSandboxStarted() {
+    if (!window.U3_TEST_MODE) return;
+    closeOpeningVideo();
+    if (state.started) {
+      closeWorldIntro();
+      closeUnit4PortalOverlay();
+      closeModal();
+      return;
+    }
+    state.classCode = 'TEST';
+    state.teacherClassCode = '607';
+    state.seatNo = '99';
+    state.pinHash = '';
+    state.activeSlotId = '1';
+    if (window.U3_SAVE) {
+      state.accountRecord = window.U3_SAVE.createEmptyAccount('99', '', 'TEST');
+      window.U3_SAVE.markLoadReady();
+    }
+    state.heroBuild = { heroId: 'zhen', stats: { pAtk: 6, pHp: 6, pFocus: 4, pLuck: 4 }, buildLocked: true, lockedAt: Date.now() };
+    state.level = 10;
+    state.exp = 0;
+    state.coins = 999;
+    state.magic = 0;
+    state.zoneId = 'zone_1_energy';
+    state.px = 2;
+    state.py = 4;
+    state.equipped = { head: null, weapon: null, offhand: null, cape: null, aura: null };
+    state.inventory = [];
+    state.defeatedBosses = [];
+    state.openedChests = [];
+    state.readLandmarks = {};
+    state.questionStats = {};
+    state.hp = getMaxHp();
+    enterGameWithCurrentState();
+    closeWorldIntro();
+  }
+
+  /* ---------- 初始化與 60fps 主迴圈 ---------- */
+  function init() {
+    try {
+      const ua = navigator.userAgent || '';
+      const isIphone = /iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 && window.innerWidth <= 719);
+      if (isIphone && !window.navigator.standalone && document.body) {
+        document.body.classList.add('is-ios-safari');
+      }
+    } catch (_e) {}
+    preloadAllArt();
+    setupControls();
+
+    const params = new URLSearchParams(window.location.search);
+    const paramClass = params.get('class') && window.U3_SAVE ? window.U3_SAVE.normalizeClassCode(params.get('class')) : '';
+    const initClass = paramClass || (window.U3_SAVE ? window.U3_SAVE.getLastClass() : '607') || '607';
+    state.classCode = initClass;
+    state.teacherClassCode = initClass;
+    const classInput = document.getElementById('playerClassInput');
+    if (classInput) classInput.value = initClass;
+    const badge = document.getElementById('coverClassBadge');
+    if (badge) badge.textContent = initClass + ' 班專屬';
+
+    const lastSeat = window.U3_SAVE ? window.U3_SAVE.getLastSeat() : '';
+    if (lastSeat) {
+      const seatInput = document.getElementById('playerSeatInput');
+      if (seatInput) seatInput.value = lastSeat;
+    }
+
+    if (params.get('mode') === 'teacher') openModal('teacher');
+    startOpeningVideo(true);
+
+    let lastMs = performance.now();
+    function loop(nowMs) {
+      requestAnimationFrame(loop);
+      const dt = Math.min(0.05, Math.max(0, (nowMs - lastMs) / 1000));
+      lastMs = nowMs;
+      if (state.started) {
+        try {
+          updateWorld(dt, nowMs);
+          drawScene(nowMs);
+        } catch (err) {
+          console.error('[U3 Loop Error]', err);
+        }
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  window.U3_GET_HERO_ID = function () {
+    return state.heroBuild && state.heroBuild.heroId;
+  };
+
+  window.U3_GET_MONSTER_METRICS = function () {
+    return state.zoneMonsters.map(function (m) {
+      return {
+        id: m.def && m.def.id,
+        isBoss: !!m.isBoss,
+        defeated: !!m.defeated,
+        drawSize: getMonsterDrawSize(m),
+        meleeRadius: getMonsterMeleeRadius(m),
+        projRadius: getMonsterProjRadius(m),
+        x: m.x,
+        y: m.y
+      };
+    });
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
