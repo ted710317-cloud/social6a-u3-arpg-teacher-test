@@ -470,13 +470,13 @@
     {
       id: "eq_cape_police_uniform",
       slot: "cape",
-      name: "守護警服",
+      name: "正義警徽披風",
       spriteKey: "eq_cape_police_uniform",
       tier: "秩序套裝",
       price: 700,
       atkBonus: 2,
       hpBonus: 40,
-      desc: "深藍警服配金色警徽，巡邏守護讓地圖上小怪的擦撞與箭矢傷害減少 30%！",
+      desc: "深藍正義披風配金色警徽與紅藍飾紋，巡邏守護讓地圖上小怪的擦撞與箭矢傷害減少 30%！",
       eduConcept: "守法是底線：法律具有強制力，違反規定必須依法受罰。",
       skillKey: "patrol_guard"
     },
