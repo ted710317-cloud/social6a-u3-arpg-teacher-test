@@ -21,7 +21,8 @@
     eq_head_dragon_helm: 'boss_tech_dragon',
     eq_cape_dragon_armor: 'boss_tech_dragon',
     eq_wpn_black_dragon_sword: 'boss_tech_dragon',
-    eq_wpn_earth_god_staff: 'boss_dark_tudigong'
+    eq_wpn_earth_god_staff: 'boss_dark_tudigong',
+    eq_wpn_order_scale_staff: 'boss_unbalanced_scale'
   };
   function getBossForExclusiveEquip(eqId) { return BOSS_EXCLUSIVE_MAP[eqId] || null; }
   function bossNeedsDropRecovery(bossId) {
@@ -37,7 +38,8 @@
   function getMonsterScale(m) {
     if (!m) return 1.0;
     if (m.noQuiz) return m.isRanged ? 0.95 : 0.82;
-    return m.isBoss ? 1.48 : 1.2;
+    if (isFinalDragonMonster(m)) return 1.48;
+    return m.isBoss ? 1.9 : 1.2;
   }
 
   function getMonsterDrawSize(m) {
@@ -47,27 +49,27 @@
 
   function getMonsterMeleeRadius(m) {
     if (isFinalDragonMonster(m)) return 2.15;
-    return (m && m.isBoss) ? 1.45 : 1.25;
+    return (m && m.isBoss) ? 1.7 : 1.25;
   }
 
   function getMonsterProjRadius(m) {
     if (isFinalDragonMonster(m)) return 1.55;
-    return (m && m.isBoss) ? 0.95 : 0.78;
+    return (m && m.isBoss) ? 1.15 : 0.78;
   }
 
   function getWrongAnswerDamage(monObj) {
     if (monObj && monObj.isBoss) {
-      return isFinalDragonMonster(monObj) ? 50 : 40;
+      return isFinalDragonMonster(monObj) ? 40 : 30;
     }
     const zIdx = (window.U3_MAPS && window.U3_MAPS.ZONE_ORDER) ? window.U3_MAPS.ZONE_ORDER.indexOf(state.zoneId) : 0;
-    if (zIdx >= 4) return 40;
-    if (zIdx >= 2) return 35;
-    return 30;
+    if (zIdx >= 4) return 30;
+    if (zIdx >= 2) return 28;
+    return 25;
   }
 
   function getMapContactDamage(m) {
-    if (m && m.def && m.def.atk) return Math.max(10, Number(m.def.atk));
-    return (m && m.isBoss) ? 28 : 18;
+    if (m && m.def && m.def.atk) return Math.max(8, Math.round(Number(m.def.atk) * 0.6));
+    return (m && m.isBoss) ? 20 : 12;
   }
 
   /* ---------- 16-bit Web Audio 音效引擎 ---------- */
@@ -384,6 +386,20 @@
 
   function grantEarthGodStaffReward(forceRestore) {
     const eqId = 'eq_wpn_earth_god_staff';
+    if (forceRestore && Array.isArray(state.lostBossDrops)) {
+      const idx = state.lostBossDrops.indexOf(eqId);
+      if (idx !== -1) state.lostBossDrops.splice(idx, 1);
+    }
+    if (!forceRestore && isEquipProtectedFromAutoGrant(eqId)) return false;
+    if (state.inventory.indexOf(eqId) === -1) {
+      state.inventory.push(eqId);
+      return true;
+    }
+    return false;
+  }
+
+  function grantOrderScaleStaffReward(forceRestore) {
+    const eqId = 'eq_wpn_order_scale_staff';
     if (forceRestore && Array.isArray(state.lostBossDrops)) {
       const idx = state.lostBossDrops.indexOf(eqId);
       if (idx !== -1) state.lostBossDrops.splice(idx, 1);
@@ -948,6 +964,7 @@
     state.totalCorrect = Number(p.totalCorrect || 0);
     if (state.defeatedBosses.indexOf('boss_tech_dragon') !== -1) grantDragonSetRewards(false);
     if (state.defeatedBosses.indexOf('boss_dark_tudigong') !== -1) grantEarthGodStaffReward(false);
+    if (state.defeatedBosses.indexOf('boss_unbalanced_scale') !== -1) grantOrderScaleStaffReward(false);
   }
 
   function saveProgress(forceCloud) {
@@ -1120,6 +1137,10 @@
     state.px = pt.x;
     state.py = pt.y;
     state.stepProtectUntil = Date.now() + 1200;
+    state.keysDown = {};
+    state.joyVec = { x: 0, y: 0 };
+    state.tapNudge = null;
+    state.invulnUntil = performance.now() + 1500;
     state.lockedPortalLatch = null;
     state.drops = [];
     state.projectiles = [];
@@ -1140,6 +1161,11 @@
     const banner = document.getElementById('zoneBannerOverlay');
     if (banner) {
       banner.textContent = '📍 ' + zDef.name + (zDef.subtitle ? ' — ' + zDef.subtitle : '');
+      banner.style.whiteSpace = 'normal';
+      banner.style.textAlign = 'center';
+      banner.style.maxWidth = '92vw';
+      banner.style.boxSizing = 'border-box';
+      banner.style.fontSize = banner.textContent.length > 22 ? '0.95rem' : '';
       banner.classList.remove('hidden');
       clearTimeout(banner._t);
       banner._t = setTimeout(function () { banner.classList.add('hidden'); }, 2600);
@@ -1242,10 +1268,13 @@
     const totalZoneLm = sh.totalLandmarks || Number(zDef.requiredLandmarks || 2);
     const curRead = sh.readLandmarks;
     if (keyPill) {
-      keyPill.textContent = curRead + '/' + totalZoneLm + (sh.remainingMobs > 0 ? ('·剩' + sh.remainingMobs + '怪') : (sh.remainingLandmarks === 0 ? '·解封' : ''));
-      keyPill.title = '地標資訊已讀 ' + curRead + '/' + totalZoneLm + '，地圖尚餘小怪 ' + sh.remainingMobs + ' 隻（全部完成即解除魔王防護罩）';
+      const zoneBossDone = state.defeatedBosses.indexOf(zDef.bossId) !== -1;
+      keyPill.textContent = curRead + '/' + totalZoneLm + (zoneBossDone ? '·已通關' : (sh.remainingMobs > 0 ? ('·剩' + sh.remainingMobs + '怪') : (sh.remainingLandmarks === 0 ? '·解封' : '')));
+      const keyTitle = '地標資訊已讀 ' + curRead + '/' + totalZoneLm + '，地圖尚餘小怪 ' + sh.remainingMobs + ' 隻（讀完 ' + totalZoneLm + ' 座地標＋清除小怪即解除魔王防護罩）';
+      keyPill.title = keyTitle;
+      if (keyPill.parentElement) keyPill.parentElement.title = keyTitle;
     }
-    if (bossPill) bossPill.textContent = '👑 ' + state.defeatedBosses.length + '/5區';
+    if (bossPill) bossPill.textContent = '👑 ' + state.defeatedBosses.length + '/' + Math.max(1, listFromCollection(getContent().BOSSES).length) + '區';
 
     const maxHp = getMaxHp();
     const hpVal = document.getElementById('hpValueText');
@@ -1370,19 +1399,27 @@
       if (dist <= 1.35) candidates.push({ type: 'shop', target: zMap.shopSpot, dist: dist });
     }
 
+    const monsterNear = (state.zoneMonsters || []).some(function (m) {
+      return m && !m.defeated && Math.hypot(state.px - m.x, state.py - m.y) <= 1.6;
+    });
     state.zoneLandmarks.forEach(function (l) {
       const cx = l.tileX + l.wTiles / 2 - 0.5;
       const cy = l.tileY + l.hTiles / 2 - 0.5;
       if (Math.abs(state.px - cx) <= l.wTiles / 2 + 0.95 && Math.abs(state.py - cy) <= l.hTiles / 2 + 0.95) {
+        const alreadyRead = !!state.readLandmarks[l.id];
+        if (alreadyRead && monsterNear) return;
         const nearX = Math.max(l.tileX, Math.min(state.px, l.tileX + l.wTiles - 1));
         const nearY = Math.max(l.tileY, Math.min(state.py, l.tileY + l.hTiles - 1));
         const dist = Math.hypot(state.px - nearX, state.py - nearY);
-        candidates.push({ type: 'landmark', target: l, dist: dist });
+        candidates.push({ type: 'landmark', target: l, dist: dist, prio: alreadyRead ? 4 : 0 });
       }
     });
 
     if (!candidates.length) return null;
-    candidates.sort(function (a, b) { return a.dist - b.dist; });
+    candidates.forEach(function (c) {
+      if (typeof c.prio !== 'number') c.prio = c.type === 'chest' ? 1 : (c.type === 'shop' ? 2 : 3);
+    });
+    candidates.sort(function (a, b) { return (a.prio - b.prio) || (a.dist - b.dist); });
     return { type: candidates[0].type, target: candidates[0].target };
   }
 
@@ -1768,6 +1805,8 @@
           showToast('👑 擊敗最終魔王「' + monObj.def.name + '」！獲得限定【黑龍套裝】，第四單元傳送門開啟！');
         } else if (monObj.def.id === 'boss_dark_tudigong') {
           showToast('👑 擊敗「' + monObj.def.name + '」！獲得限定 T4 武器【土地神杖】！揮動可發出四周 1 格金翠神光波！');
+        } else if (monObj.def.id === 'boss_unbalanced_scale') {
+          showToast('👑 擊敗「' + monObj.def.name + '」！獲得限定 T4 武器【守序天平杖】！揮動可朝前方 2 格發出秩序光束！');
         } else {
           showToast('👑 擊敗「' + monObj.def.name + '」！通往下一區傳送門已開啟！');
         }
@@ -1775,6 +1814,7 @@
       const isZone5FinalKill = monObj.isBoss && (state.zoneId === 'zone_5_future' || monObj.def.id === 'boss_tech_dragon');
       if (isZone5FinalKill) grantDragonSetRewards(true);
       if (monObj.isBoss && monObj.def.id === 'boss_dark_tudigong') grantEarthGodStaffReward(true);
+      if (monObj.isBoss && monObj.def.id === 'boss_unbalanced_scale') grantOrderScaleStaffReward(true);
 
       // 在地圖噴出金幣與愛心掉落物（硬派版：一般怪/免答題怪僅 15% 掉半心，Boss 掉滿心）
       spawnDrop(monObj.x, monObj.y, 'coin', coinGain);
@@ -1838,6 +1878,7 @@
 
       const mon = b.monObj;
       state.battle = null;
+      state.invulnUntil = performance.now() + 2000;
       renderBattleOverlay();
       if (isCrit) {
         const vp = document.querySelector('.game-viewport');
@@ -2145,7 +2186,7 @@
             ? ('🔒 ' + escapeHtml(holderName) + ' 裝備中（須先卸下）')
             : (owned
               ? '✅ 已擁有'
-              : (eq.bossDropOnly ? '🔒 僅限擊敗「失衡科技巨龍」掉落（商店買不到）' : ('🪙 ' + eq.price + ' 金幣'))));
+              : (eq.bossDropOnly ? ('🔒 僅限擊敗「' + escapeHtml((listFromCollection(getContent().BOSSES).find(function (b) { return b.id === getBossForExclusiveEquip(eq.id); }) || {}).name || '守護魔王') + '」掉落（商店買不到）') : ('🪙 ' + eq.price + ' 金幣'))));
         const actionBtn = equipped
           ? '<button type="button" class="dq-btn" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-unequip-id="' + escapeHtml(eq.id) + '" data-unequip-slot="' + escapeHtml(eq.slot) + '">卸下</button>'
           : (lockedByOther
@@ -2287,6 +2328,12 @@
   }
 
   /* ---------- 即時更新（亞格位移動＋角落滑步＋巡邏怪＋磁吸掉落） ---------- */
+  function isLandmarkTile(tx, ty) {
+    return (state.zoneLandmarks || []).some(function (l) {
+      return tx >= l.tileX && tx < l.tileX + l.wTiles && ty >= l.tileY && ty < l.tileY + l.hTiles;
+    });
+  }
+
   function countBlockedCorners(nx, ny) {
     const r = PLAYER_RADIUS;
     const corners = [[nx - r, ny - r], [nx + r, ny - r], [nx - r, ny + r], [nx + r, ny + r]];
@@ -2294,7 +2341,7 @@
     for (let i = 0; i < corners.length; i += 1) {
       const tx = Math.floor(corners[i][0] + 0.5);
       const ty = Math.floor(corners[i][1] + 0.5);
-      if (!window.U3_MAPS.isTileWalkable(state.zoneId, tx, ty) ||
+      if (!window.U3_MAPS.isTileWalkable(state.zoneId, tx, ty) || isLandmarkTile(tx, ty) ||
           state.zoneProps.some(function (p) { return !p.cut && p.x === tx && p.y === ty; })) {
         blocked += 1;
       }
@@ -2429,7 +2476,7 @@
     const nowMs = performance.now();
     if (nowMs <= state.invulnUntil) return false;
     const hitDmg = Number(dmg || 20);
-    state.invulnUntil = nowMs + 900;
+    state.invulnUntil = nowMs + 1500;
     state.hp = Math.max(0, state.hp - hitDmg);
     AudioEngine.playHurt();
     spawnFloatText(state.px, state.py - 0.6, '-' + hitDmg + ' ❤️', '#EF4444');
@@ -2440,10 +2487,8 @@
     }
     updateHud();
     if (state.hp <= 0) {
-      if (typeof state.resetAnalog === 'function') state.resetAnalog();
-      if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
-      state.keysDown = {};
-      state.battle = { monObj: { def: { name: ownerName || '敵方攻擊', isBoss: !!isBoss }, hp: 0, maxHp: 65, isBoss: !!isBoss }, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
+      const killerMon = (state.zoneMonsters || []).find(function (m) { return m && !m.defeated && m.def && m.def.name === ownerName; });
+      state.battle = { monObj: { def: { name: ownerName || '敵方攻擊', isBoss: !!isBoss }, hp: killerMon ? Math.max(0, Math.ceil(killerMon.hp)) : 0, maxHp: killerMon ? Math.ceil(killerMon.maxHp) : 0, isBoss: !!isBoss }, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
       renderBattleOverlay();
     }
     return true;
@@ -2614,7 +2659,7 @@
       if (nowMs < m.knockUntil) {
         const nx = m.x + m.knockVx * dt;
         const ny = m.y + m.knockVy * dt;
-        if (window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(nx), Math.round(ny))) { m.x = nx; m.y = ny; }
+        if (window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(nx), Math.round(ny)) && !isLandmarkTile(Math.round(nx), Math.round(ny))) { m.x = nx; m.y = ny; }
       } else {
         m.patrolAngle += dt * (m.isBoss ? (isFinalDragon && m.enraged ? 1.25 : 0.9) : 1.3);
         const tx = m.spawnX + Math.cos(m.patrolAngle) * (m.patrolRadius * 0.55);
@@ -2628,7 +2673,7 @@
           const spd = (m.isBoss ? 0.9 : 1.45) * rageMul * slowMul * dt;
           const candX = m.x + (dx / d) * spd;
           const candY = m.y + (dy / d) * spd;
-          if (window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(candX), Math.round(candY))) {
+          if (window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(candX), Math.round(candY)) && !isLandmarkTile(Math.round(candX), Math.round(candY))) {
             m.x = candX;
             m.y = candY;
           }
@@ -2775,6 +2820,26 @@
                   bornMs: nowMs
                 });
               });
+            } else if (bossId === 'boss_unbalanced_scale') {
+              const baseAng = Math.atan2(state.py - m.y, state.px - m.x);
+              [-16, 0, 16].forEach(function (deg) {
+                const ang = baseAng + (deg * Math.PI) / 180;
+                state.enemyProjectiles.push({
+                  kind: 'rumor',
+                  ownerName: m.def.name,
+                  isBoss: true,
+                  dmg: 24,
+                  passesWall: true,
+                  hitbox: 0.44,
+                  x: m.x + Math.cos(ang) * 0.55,
+                  y: m.y + Math.sin(ang) * 0.55,
+                  vx: Math.cos(ang) * 7.4,
+                  vy: Math.sin(ang) * 7.4,
+                  angle: ang,
+                  distLeft: 26,
+                  bornMs: nowMs
+                });
+              });
             }
             m.aimType = null;
           }
@@ -2824,11 +2889,11 @@
       }
 
       // 擦撞扣血（依怪物 atk）+ 彈開 + 1.5s 無敵閃爍，不強迫開題
-      const contactDist = isFinalDragon ? 0.96 : 0.62;
+      const contactDist = isFinalDragon ? 0.96 : (m.isBoss ? 0.85 : 0.62);
       const distToHero = Math.hypot(m.x - state.px, m.y - state.py);
       if (distToHero < contactDist && nowMs > state.invulnUntil) {
         const contactDmg = getMapContactDamage(m);
-        state.invulnUntil = nowMs + 1500;
+        state.invulnUntil = nowMs + 2000;
         state.hp = Math.max(0, state.hp - contactDmg);
         AudioEngine.playHurt();
         spawnFloatText(state.px, state.py - 0.6, '-' + contactDmg + ' ❤️', '#EF4444');
@@ -2841,9 +2906,6 @@
         if (isPosFreeForHero(pushX, pushY)) { state.px = pushX; state.py = pushY; }
         updateHud();
         if (state.hp <= 0) {
-          if (typeof state.resetAnalog === 'function') state.resetAnalog();
-          if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
-          state.keysDown = {};
           state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
           renderBattleOverlay();
         }
@@ -3104,6 +3166,9 @@
     if (hasEquippedSkill('aoe_earth_pulse') || wId === 'eq_wpn_earth_god_staff') {
       return { shape: 'circle', range: 1.35, color: '#34D399', accent: '#EAB308' };
     }
+    if (hasEquippedSkill('line_order_beam') || wId === 'eq_wpn_order_scale_staff') {
+      return { shape: 'ray', range: 2.35, color: '#F59E0B', accent: '#38BDF8' };
+    }
     if (hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff') {
       return { shape: 'triple_ray', range: 6.5, spreadDeg: 18, color: '#38BDF8', accent: '#34D399' };
     }
@@ -3190,8 +3255,9 @@
     const isBambooBrush = hasEquippedSkill('range_ink') || wId === 'eq_wpn_bamboo_brush';
     const isWindStaff = hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff';
     const isEarthStaff = hasEquippedSkill('aoe_earth_pulse') || wId === 'eq_wpn_earth_god_staff';
+    const isOrderStaff = hasEquippedSkill('line_order_beam') || wId === 'eq_wpn_order_scale_staff';
     const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
-    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff') ? wId : 'starter');
+    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff') ? wId : 'starter');
     const colorMap = {
       eq_wpn_ai_saber: '#38BDF8',
       eq_wpn_wave_blade: '#10B981',
@@ -3205,11 +3271,12 @@
       eq_wpn_bamboo_brush: '#1E293B',
       eq_wpn_wind_tornado_staff: '#38BDF8',
       eq_wpn_earth_god_staff: '#EAB308',
+      eq_wpn_order_scale_staff: '#F59E0B',
       starter: '#FACC15'
     };
     const color = colorMap[weaponKey] || '#FACC15';
-    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF'));
-    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, bornMs: now, until: now + (isEarthStaff ? 420 : 250) };
+    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : (isOrderStaff ? '#38BDF8' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF')));
+    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff, bornMs: now, until: now + (isEarthStaff ? 420 : (isOrderStaff ? 380 : 250)) };
 
     // 1. 砍草叢／科技木箱（不跳題，掉金幣/愛心/考前速記小紙條）
     const slashX = state.px + dirVec.dx * 0.95;
@@ -3248,8 +3315,44 @@
       }
     }
 
+    // 1.6 守序天平杖：前方 2 格直線金藍秩序光束，貫穿直線上的小怪與草叢木箱
+    if (isOrderStaff) {
+      const beamRange = 2.35;
+      const beamHalfWidth = 0.65;
+      function inOrderBeam(tx, ty) {
+        const rx = tx - state.px;
+        const ry = ty - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        return along > 0.2 && along <= beamRange && perp <= beamHalfWidth;
+      }
+      state.zoneProps.forEach(function (p) {
+        if (!p.cut && inOrderBeam(p.x, p.y)) {
+          cutPropBySlash(p, now);
+        }
+      });
+      let beamHitQuiz = null;
+      let bestBeamDist = Infinity;
+      state.zoneMonsters.forEach(function (m) {
+        if (m.defeated) return;
+        if (inOrderBeam(m.x, m.y) || (m.isBoss && inOrderBeam(m.x, m.y))) {
+          const d = Math.hypot(m.x - state.px, m.y - state.py);
+          if (m.noQuiz) {
+            hitMonsterByAttack(m, 0);
+          } else if (d < bestBeamDist) {
+            bestBeamDist = d;
+            beamHitQuiz = m;
+          }
+        }
+      });
+      if (beamHitQuiz && !state.battle) {
+        hitMonsterByAttack(beamHitQuiz, 0);
+        if (state.battle) return;
+      }
+    }
+
     // 2. 近戰砍中巡邏怪物／Boss（免答題怪直接揮砍扣血＋擊退；答題怪觸發 QUIZ_FREEZE）
-    if (!isEarthStaff) {
+    if (!isEarthStaff && !isOrderStaff) {
       const hitMon = state.zoneMonsters.find(function (m) {
         if (m.defeated) return false;
         return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
@@ -3831,7 +3934,8 @@
           boss_clickfarm_hydra: { icon: '🔥!', color: '#FB923C' },
           boss_ai_core: { icon: '🎯!', color: '#EF4444' },
           boss_tech_dragon: { icon: '🔥!', color: '#EF4444' },
-          boss_dark_tudigong: { icon: '🧿!', color: '#A855F7' }
+          boss_dark_tudigong: { icon: '🧿!', color: '#A855F7' },
+          boss_unbalanced_scale: { icon: '⚖️!', color: '#F59E0B' }
         };
         const wMeta = (m.isBoss && warnMap[m.aimType || (m.def && m.def.id)]) || { icon: '🏹!', color: '#FB923C' };
         ctx.fillStyle = wMeta.color;
@@ -4090,6 +4194,40 @@
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(cx2, cy2, DRAW_TILE * 1.0 * prog + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 9.6 守序天平杖前方 2 格金藍秩序光束
+    if (state.slashAnim && state.slashAnim.isOrderBeam && nowMs < state.slashAnim.until) {
+      const sa3 = state.slashAnim;
+      const prog3 = Math.min(1, Math.max(0, (nowMs - sa3.bornMs) / (sa3.until - sa3.bornMs)));
+      const cx3 = Math.round((state.px - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const cy3 = Math.round((state.py - camY) * DRAW_TILE + DRAW_TILE / 2);
+      const beamLen = DRAW_TILE * 2.35 * Math.min(1, prog3 * 2.2);
+      const ex3 = cx3 + sa3.dx * beamLen;
+      const ey3 = cy3 + sa3.dy * beamLen;
+      ctx.save();
+      ctx.globalAlpha = (1 - prog3) * 0.35;
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 20;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx3, cy3);
+      ctx.lineTo(ex3, ey3);
+      ctx.stroke();
+      ctx.globalAlpha = 1 - prog3;
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.moveTo(cx3, cy3);
+      ctx.lineTo(ex3, ey3);
+      ctx.stroke();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx3, cy3);
+      ctx.lineTo(ex3, ey3);
       ctx.stroke();
       ctx.restore();
     }
@@ -5359,6 +5497,11 @@
           updateHud();
           saveProgress(false);
           showToast('🪄 已取得限定 T4 武器【土地神杖】！');
+        } else if (state.zoneId === 'zone_4_2_law') {
+          grantOrderScaleStaffReward();
+          updateHud();
+          saveProgress(false);
+          showToast('⚖️ 已取得限定 T4 武器【守序天平杖】！');
         } else {
           showToast('✅ 本區魔王已擊敗！');
         }
