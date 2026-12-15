@@ -452,6 +452,46 @@
       desc: "擊敗「失衡天平魔」限定掉落！T4 神兵，揮動時朝前方 2 格發出直線金藍秩序光束，貫穿小怪與草叢木箱！",
       eduConcept: "守法是底線，公德是高度：天平杖提醒我們，秩序靠法律守護，也靠自律成就。",
       skillKey: "line_order_beam"
+    },
+    // --- 第四單元 4-2 秩序補給攤販售【守序警察套裝】 ---
+    {
+      id: "eq_head_police_cap",
+      slot: "head",
+      name: "守序警帽",
+      spriteKey: "eq_head_police_cap",
+      tier: "秩序套裝",
+      price: 600,
+      atkBonus: 3,
+      hpBonus: 20,
+      desc: "深藍警帽配金色警徽與紅藍警示燈，答題時顯示題目分類標籤，幫你快速判斷考的是道德、法律還是兒少權益！",
+      eduConcept: "法律守護秩序：警察依法執行公務，維護社會秩序與人民權益。",
+      skillKey: "law_insight"
+    },
+    {
+      id: "eq_cape_police_uniform",
+      slot: "cape",
+      name: "守護警服",
+      spriteKey: "eq_cape_police_uniform",
+      tier: "秩序套裝",
+      price: 700,
+      atkBonus: 2,
+      hpBonus: 40,
+      desc: "深藍警服配金色警徽，巡邏守護讓地圖上小怪的擦撞與箭矢傷害減少 30%！",
+      eduConcept: "守法是底線：法律具有強制力，違反規定必須依法受罰。",
+      skillKey: "patrol_guard"
+    },
+    {
+      id: "eq_wpn_police_baton",
+      slot: "weapon",
+      name: "秩序警棍",
+      spriteKey: "eq_wpn_police_baton",
+      tier: "秩序套裝",
+      price: 800,
+      atkBonus: 8,
+      hpBonus: 10,
+      desc: "黑金警棍配藍色寶石，近戰揮擊額外 +4 傷害並讓小怪緩速 2.5 秒，秩序重擊！",
+      eduConcept: "公德是高度：除了守法，主動禮讓與自律讓社會更美好。",
+      skillKey: "baton_stun"
     }
   ];
 

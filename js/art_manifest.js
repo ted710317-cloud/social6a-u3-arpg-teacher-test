@@ -203,6 +203,27 @@
         up: 'assets/sprites/equip/eq_wpn_order_scale_staff-up.png',
         right: 'assets/sprites/equip/eq_wpn_order_scale_staff-right.png',
       },
+      eq_head_police_cap: {
+        slot: 'head',
+        layer: 2,
+        down: 'assets/sprites/equip/eq_head_police_cap-down.png',
+        up: 'assets/sprites/equip/eq_head_police_cap-up.png',
+        right: 'assets/sprites/equip/eq_head_police_cap-right.png',
+      },
+      eq_cape_police_uniform: {
+        slot: 'cape',
+        layer: 0,
+        down: 'assets/sprites/equip/eq_cape_police_uniform-down.png',
+        up: 'assets/sprites/equip/eq_cape_police_uniform-up.png',
+        right: 'assets/sprites/equip/eq_cape_police_uniform-right.png',
+      },
+      eq_wpn_police_baton: {
+        slot: 'weapon',
+        layer: 3,
+        down: 'assets/sprites/equip/eq_wpn_police_baton-down.png',
+        up: 'assets/sprites/equip/eq_wpn_police_baton-up.png',
+        right: 'assets/sprites/equip/eq_wpn_police_baton-right.png',
+      },
       eq_off_shield: {
         slot: 'offhand',
         layer: 4,
@@ -283,6 +304,9 @@
       eq_wpn_wind_tornado_staff: 'assets/sprites/icons/eq_wpn_wind_tornado_staff.png',
       eq_wpn_earth_god_staff: 'assets/sprites/icons/eq_wpn_earth_god_staff.png',
       eq_wpn_order_scale_staff: 'assets/sprites/icons/eq_wpn_order_scale_staff.png',
+      eq_head_police_cap: 'assets/sprites/icons/eq_head_police_cap.png',
+      eq_cape_police_uniform: 'assets/sprites/icons/eq_cape_police_uniform.png',
+      eq_wpn_police_baton: 'assets/sprites/icons/eq_wpn_police_baton.png',
     },
 
     NPC_SPRITES: {
@@ -423,6 +447,7 @@
       eq_wpn_wind_tornado_staff: 'assets/sprites/weapons/wpn_wind_tornado_staff.png',
       eq_wpn_earth_god_staff: 'assets/sprites/weapons/wpn_earth_god_staff.png',
       eq_wpn_order_scale_staff: 'assets/sprites/weapons/wpn_order_scale_staff.png',
+      eq_wpn_police_baton: 'assets/sprites/weapons/wpn_police_baton.png',
     },
   };
 })();

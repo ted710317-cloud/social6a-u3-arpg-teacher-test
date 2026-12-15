@@ -17,6 +17,10 @@
   const FAST_BASE_MS = 12500;
   const UNIT4_PORTAL_POS = { x: 22, y: 4 };
   const DRAGON_SET_IDS = ['eq_head_dragon_helm', 'eq_cape_dragon_armor', 'eq_wpn_black_dragon_sword'];
+  const POLICE_SET_IDS = ['eq_head_police_cap', 'eq_cape_police_uniform', 'eq_wpn_police_baton'];
+  function hasPoliceSet() {
+    return state.equipped.head === 'eq_head_police_cap' && state.equipped.cape === 'eq_cape_police_uniform' && state.equipped.weapon === 'eq_wpn_police_baton';
+  }
   const BOSS_EXCLUSIVE_MAP = {
     eq_head_dragon_helm: 'boss_tech_dragon',
     eq_cape_dragon_armor: 'boss_tech_dragon',
@@ -58,13 +62,17 @@
   }
 
   function getWrongAnswerDamage(monObj) {
+    let dmg;
     if (monObj && monObj.isBoss) {
-      return isFinalDragonMonster(monObj) ? 40 : 30;
+      dmg = isFinalDragonMonster(monObj) ? 40 : 30;
+    } else {
+      const zIdx = (window.U3_MAPS && window.U3_MAPS.ZONE_ORDER) ? window.U3_MAPS.ZONE_ORDER.indexOf(state.zoneId) : 0;
+      if (zIdx >= 4) dmg = 30;
+      else if (zIdx >= 2) dmg = 28;
+      else dmg = 25;
     }
-    const zIdx = (window.U3_MAPS && window.U3_MAPS.ZONE_ORDER) ? window.U3_MAPS.ZONE_ORDER.indexOf(state.zoneId) : 0;
-    if (zIdx >= 4) return 30;
-    if (zIdx >= 2) return 28;
-    return 25;
+    if (hasPoliceSet()) dmg = Math.max(10, dmg - 10);
+    return dmg;
   }
 
   function getMapContactDamage(m) {
@@ -1975,7 +1983,7 @@
     let bodyHtml = '';
     if (b.phase === 'quiz' && b.q) {
       const q = b.q;
-      const showTags = hasEquippedSkill('preview_tag') || state.equipped.head === 'eq_head_ar';
+      const showTags = hasEquippedSkill('preview_tag') || hasEquippedSkill('law_insight') || state.equipped.head === 'eq_head_ar' || state.equipped.head === 'eq_head_police_cap';
       const hasMag = (hasEquippedSkill('remove_wrong_opt') || state.equipped.weapon === 'eq_wpn_magnifier') && !b.usedMagnifier && b.shuffledOpts.length >= 4;
 
       const optsHtml = b.shuffledOpts.map(function (optText, idx) {
@@ -2475,7 +2483,10 @@
   function applyEnemyMapHit(dmg, pushAngle, ownerName, isBoss) {
     const nowMs = performance.now();
     if (nowMs <= state.invulnUntil) return false;
-    const hitDmg = Number(dmg || 20);
+    let hitDmg = Number(dmg || 20);
+    if (hasEquippedSkill('patrol_guard') || state.equipped.cape === 'eq_cape_police_uniform') hitDmg = Math.round(hitDmg * 0.7);
+    if (hasPoliceSet()) hitDmg = Math.round(hitDmg * 0.8);
+    hitDmg = Math.max(1, hitDmg);
     state.invulnUntil = nowMs + 1500;
     state.hp = Math.max(0, state.hp - hitDmg);
     AudioEngine.playHurt();
@@ -2892,7 +2903,10 @@
       const contactDist = isFinalDragon ? 0.96 : (m.isBoss ? 0.85 : 0.62);
       const distToHero = Math.hypot(m.x - state.px, m.y - state.py);
       if (distToHero < contactDist && nowMs > state.invulnUntil) {
-        const contactDmg = getMapContactDamage(m);
+        let contactDmg = getMapContactDamage(m);
+        if (hasEquippedSkill('patrol_guard') || state.equipped.cape === 'eq_cape_police_uniform') contactDmg = Math.round(contactDmg * 0.7);
+        if (hasPoliceSet()) contactDmg = Math.round(contactDmg * 0.8);
+        contactDmg = Math.max(1, contactDmg);
         state.invulnUntil = nowMs + 2000;
         state.hp = Math.max(0, state.hp - contactDmg);
         AudioEngine.playHurt();
@@ -3257,7 +3271,7 @@
     const isEarthStaff = hasEquippedSkill('aoe_earth_pulse') || wId === 'eq_wpn_earth_god_staff';
     const isOrderStaff = hasEquippedSkill('line_order_beam') || wId === 'eq_wpn_order_scale_staff';
     const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
-    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff') ? wId : 'starter');
+    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff' || wId === 'eq_wpn_police_baton') ? wId : 'starter');
     const colorMap = {
       eq_wpn_ai_saber: '#38BDF8',
       eq_wpn_wave_blade: '#10B981',
@@ -3272,6 +3286,7 @@
       eq_wpn_wind_tornado_staff: '#38BDF8',
       eq_wpn_earth_god_staff: '#EAB308',
       eq_wpn_order_scale_staff: '#F59E0B',
+      eq_wpn_police_baton: '#38BDF8',
       starter: '#FACC15'
     };
     const color = colorMap[weaponKey] || '#FACC15';
@@ -3358,7 +3373,9 @@
         return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
       });
       if (hitMon) {
-        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
+        const isBaton = hasEquippedSkill('baton_stun') || wId === 'eq_wpn_police_baton';
+        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : (isBaton ? 4 : 0));
+        if (isBaton && !hitMon.defeated) hitMon.slowUntil = performance.now() + 2500;
         if (state.battle) return;
         if (!hitMon.noQuiz) return;
       }
