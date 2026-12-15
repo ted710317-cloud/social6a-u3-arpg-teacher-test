@@ -3183,6 +3183,9 @@
     if (hasEquippedSkill('line_order_beam') || wId === 'eq_wpn_order_scale_staff') {
       return { shape: 'ray', range: 2.35, color: '#F59E0B', accent: '#38BDF8' };
     }
+    if (hasEquippedSkill('baton_stun') || wId === 'eq_wpn_police_baton') {
+      return { shape: 'cone', range: 1.35, halfArc: 0.85, color: '#38BDF8', accent: '#EF4444' };
+    }
     if (hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff') {
       return { shape: 'double_ray', range: 6.5, spreadDeg: 10, color: '#38BDF8', accent: '#34D399' };
     }
@@ -3270,6 +3273,7 @@
     const isWindStaff = hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff';
     const isEarthStaff = hasEquippedSkill('aoe_earth_pulse') || wId === 'eq_wpn_earth_god_staff';
     const isOrderStaff = hasEquippedSkill('line_order_beam') || wId === 'eq_wpn_order_scale_staff';
+    const isPoliceBaton = hasEquippedSkill('baton_stun') || wId === 'eq_wpn_police_baton';
     const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
     const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff' || wId === 'eq_wpn_police_baton') ? wId : 'starter');
     const colorMap = {
@@ -3290,8 +3294,8 @@
       starter: '#FACC15'
     };
     const color = colorMap[weaponKey] || '#FACC15';
-    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : (isOrderStaff ? '#38BDF8' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF')));
-    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff, bornMs: now, until: now + (isEarthStaff ? 420 : (isOrderStaff ? 380 : 250)) };
+    const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : (isOrderStaff ? '#38BDF8' : (isPoliceBaton ? '#EF4444' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF'))));
+    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff, isBatonWave: isPoliceBaton, bornMs: now, until: now + (isEarthStaff ? 420 : (isOrderStaff ? 380 : (isPoliceBaton ? 320 : 250))) };
 
     // 1. 砍草叢／科技木箱（不跳題，掉金幣/愛心/考前速記小紙條）
     const slashX = state.px + dirVec.dx * 0.95;
@@ -3366,16 +3370,53 @@
       }
     }
 
+    // 1.7 秩序警棍：前方 1 格近戰藍紅秩序光波（非遠距），橫掃面前 1 格小怪與草叢木箱並附加緩速
+    if (isPoliceBaton) {
+      const waveRange = 1.35;
+      const waveHalfWidth = 0.78;
+      function inBatonWave(tx, ty) {
+        const rx = tx - state.px;
+        const ry = ty - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        return along > 0.15 && along <= waveRange && perp <= waveHalfWidth;
+      }
+      state.zoneProps.forEach(function (p) {
+        if (!p.cut && inBatonWave(p.x, p.y)) {
+          cutPropBySlash(p, now);
+        }
+      });
+      let batonHitQuiz = null;
+      let bestBatonDist = Infinity;
+      state.zoneMonsters.forEach(function (m) {
+        if (m.defeated) return;
+        const hitClose = Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
+        if (hitClose || inBatonWave(m.x, m.y)) {
+          const d = Math.hypot(m.x - state.px, m.y - state.py);
+          if (m.noQuiz) {
+            hitMonsterByAttack(m, 4);
+            if (!m.defeated) m.slowUntil = performance.now() + 2500;
+          } else if (d < bestBatonDist) {
+            bestBatonDist = d;
+            batonHitQuiz = m;
+          }
+        }
+      });
+      if (batonHitQuiz && !state.battle) {
+        hitMonsterByAttack(batonHitQuiz, 4);
+        if (!batonHitQuiz.defeated) batonHitQuiz.slowUntil = performance.now() + 2500;
+        if (state.battle) return;
+      }
+    }
+
     // 2. 近戰砍中巡邏怪物／Boss（免答題怪直接揮砍扣血＋擊退；答題怪觸發 QUIZ_FREEZE）
-    if (!isEarthStaff && !isOrderStaff) {
+    if (!isEarthStaff && !isOrderStaff && !isPoliceBaton) {
       const hitMon = state.zoneMonsters.find(function (m) {
         if (m.defeated) return false;
         return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
       });
       if (hitMon) {
-        const isBaton = hasEquippedSkill('baton_stun') || wId === 'eq_wpn_police_baton';
-        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : (isBaton ? 4 : 0));
-        if (isBaton && !hitMon.defeated) hitMon.slowUntil = performance.now() + 2500;
+        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
         if (state.battle) return;
         if (!hitMon.noQuiz) return;
       }
@@ -4249,6 +4290,37 @@
       ctx.beginPath();
       ctx.moveTo(cx3, cy3);
       ctx.lineTo(ex3, ey3);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 9.7 秩序警棍前方 1 格藍紅光波（近戰光波，非遠距）
+    if (state.slashAnim && state.slashAnim.isBatonWave && nowMs < state.slashAnim.until) {
+      const sa4 = state.slashAnim;
+      const prog4 = Math.min(1, Math.max(0, (nowMs - sa4.bornMs) / (sa4.until - sa4.bornMs)));
+      const cx4 = Math.round((state.px - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const cy4 = Math.round((state.py - camY) * DRAW_TILE + DRAW_TILE / 2);
+      const waveR = DRAW_TILE * (0.35 + 0.9 * prog4);
+      const spread = 0.78;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = (1 - prog4) * 0.45;
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.arc(cx4, cy4, waveR, sa4.angle - spread, sa4.angle + spread);
+      ctx.stroke();
+      ctx.globalAlpha = (1 - prog4) * 0.85;
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx4, cy4, Math.max(8, waveR - 5), sa4.angle - spread * 0.85, sa4.angle + spread * 0.85);
+      ctx.stroke();
+      ctx.globalAlpha = 1 - prog4;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx4, cy4, waveR, sa4.angle - spread * 0.9, sa4.angle + spread * 0.9);
       ctx.stroke();
       ctx.restore();
     }
