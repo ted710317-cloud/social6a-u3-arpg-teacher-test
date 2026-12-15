@@ -3170,7 +3170,7 @@
       return { shape: 'ray', range: 2.35, color: '#F59E0B', accent: '#38BDF8' };
     }
     if (hasEquippedSkill('range_wind_tornado') || wId === 'eq_wpn_wind_tornado_staff') {
-      return { shape: 'triple_ray', range: 6.5, spreadDeg: 18, color: '#38BDF8', accent: '#34D399' };
+      return { shape: 'double_ray', range: 6.5, spreadDeg: 10, color: '#38BDF8', accent: '#34D399' };
     }
     if (hasEquippedSkill('range_dragon_flame') || wId === 'eq_wpn_black_dragon_sword') {
       return { shape: 'ray', range: 6.0, color: '#EF4444', accent: '#FCA5A5' };
@@ -3364,9 +3364,9 @@
       }
     }
 
-    // 3. 若裝備遠距武器（蒼藍旋風魔導杖 3 龍捲風／黑龍炎魔劍／獵鷹神弓／火焰魔杖／冰晶魔杖／波紋聖劍／星願魔法杖／文墨竹筆），發射對應投射物！
+    // 3. 若裝備遠距武器（蒼藍旋風魔導杖 2 龍捲風／黑龍炎魔劍／獵鷹神弓／火焰魔杖／冰晶魔杖／波紋聖劍／星願魔法杖／文墨竹筆），發射對應投射物！
     if (isWindStaff) {
-      [-18, 0, 18].forEach(function (deg) {
+      [-10, 10].forEach(function (deg) {
         const ang = dirVec.angle + (deg * Math.PI) / 180;
         const speed = 11.0;
         state.projectiles.push({
@@ -4061,6 +4061,10 @@
         ctx.closePath();
         ctx.stroke();
         ctx.restore();
+      } else if (prof.shape === 'double_ray') {
+        [-prof.spreadDeg, prof.spreadDeg].forEach(function (deg) {
+          drawAimRay(ctx, acx, acy, aimAng + (deg * Math.PI) / 180, rangePx, baseColor, accentColor);
+        });
       } else if (prof.shape === 'triple_ray') {
         [-prof.spreadDeg, 0, prof.spreadDeg].forEach(function (deg) {
           drawAimRay(ctx, acx, acy, aimAng + (deg * Math.PI) / 180, rangePx, baseColor, accentColor);
