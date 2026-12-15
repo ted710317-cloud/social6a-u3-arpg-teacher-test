@@ -570,7 +570,9 @@
       basicMobSpawns: [
         { mobId: 'mon_basic_slime', x: 7, y: 4 },
         { mobId: 'mon_basic_slime', x: 8, y: 8 },
-        { mobId: 'mon_goblin_archer', x: 18, y: 11 }
+        { mobId: 'mon_basic_slime', x: 12, y: 7 },
+        { mobId: 'mon_goblin_archer', x: 18, y: 11 },
+        { mobId: 'mon_goblin_archer', x: 15, y: 13 }
       ]
     }
   };
