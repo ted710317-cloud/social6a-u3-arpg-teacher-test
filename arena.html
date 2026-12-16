@@ -1,136 +1,371 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>社會英雄傳說｜競技場（廟埕合作討伐）</title>
-<style>
-*{box-sizing:border-box} body{margin:0;font-family:"Noto Sans TC",sans-serif;background:#1c1917;color:#f5f0e6}
-.wrap{max-width:780px;margin:0 auto;padding:10px}
-h1{font-size:1.25rem;text-align:center;margin:8px 0}
-.card{background:#292524;border:2px solid #b45309;border-radius:14px;padding:16px;margin:10px 0}
-.hidden{display:none!important}
-label{display:block;margin:8px 0 4px}
-input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #78716c;font-size:1rem}
-button{cursor:pointer;border:0;border-radius:10px;padding:12px 16px;font-size:1rem;background:#b45309;color:#fff;margin:6px 4px 0 0}
-button.secondary{background:#44403c}
-button.big{width:100%;font-size:1.1rem}
-#arenaCanvas{width:100%;height:auto;background:#444;border-radius:10px;touch-action:none}
-.gameWrap{position:relative}
-.corner{position:absolute;background:rgba(0,0,0,.6);border-radius:8px;padding:4px 8px;font-size:.72rem;min-width:118px}
-.corner.tl{top:6px;left:6px}.corner.tr{top:6px;right:6px}.corner.bl{bottom:6px;left:6px}.corner.br{bottom:6px;right:6px}
-.hpbar{height:8px;background:#3f3f46;border-radius:4px;overflow:hidden}.hpbar i{display:block;height:100%;background:#22c55e}
-#hudTimer{position:absolute;top:6px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:4px 12px;border-radius:999px;font-weight:700;font-size:.78rem;white-space:nowrap;max-width:62%;overflow:hidden;text-overflow:ellipsis}
-#hudLog{margin-top:6px;padding:6px 10px;background:#292524;border:1px solid #57534e;border-radius:8px;font-size:.78rem;color:#e7e5e4;min-height:30px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#deadOverlay{position:absolute;inset:0;background:rgba(20,10,10,.72);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;z-index:15;border-radius:10px;padding:10px}
-#deadOverlay .deadTitle{font-size:1.4rem;font-weight:700}
-#deadOverlay .deadCount{font-size:1.1rem;color:#fbbf24;margin:6px 0}
-#battleBox{position:fixed;inset:auto 10px 10px 10px;max-width:640px;margin:0 auto;background:#fff7ed;color:#1c1917;border:3px solid #b45309;border-radius:14px;padding:14px;z-index:20}
-#battleBox .stem{font-size:1.05rem;font-weight:600}
-#battleBox .opt{display:block;width:100%;text-align:left;background:#ffedd5;color:#1c1917;border:2px solid #fdba74;margin:6px 0;font-size:1rem}
-.tag{background:#0ea5e9;color:#fff;border-radius:6px;padding:2px 8px;font-size:.8rem}
-.controls{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
-.dpad{display:grid;grid-template-columns:52px 52px 52px;grid-template-rows:52px 52px 52px;gap:4px}
-.dpad button{margin:0;padding:0;font-size:1.2rem;background:#44403c}
-.ab button{width:64px;height:64px;border-radius:50%;font-size:1.3rem}
-table{width:100%;border-collapse:collapse;font-size:.85rem} th,td{border:1px solid #57534e;padding:6px;text-align:center}
-.wrong{background:#3f3f46;border-radius:8px;padding:8px;margin:6px 0}
-.dim{opacity:.75;font-size:.85rem}
-#toast{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:999px;z-index:50}
-.lobby-p{background:#3f3f46;border-radius:8px;padding:8px;margin:6px 0}
-.roomcode{font-size:2rem;text-align:center;letter-spacing:.3em;color:#fbbf24}
-</style>
-<script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
-<script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
-<script>window.U3_TEST_MODE = true;</script>
-<script defer src="data/questions.js"></script>
-<script defer src="data/world_content.js"></script>
-<script defer src="js/art_manifest.js"></script>
-<script defer src="js/save.js"></script>
-<script defer src="js/arena.js?v=4"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>🏟️ 競技場・廟埕合作討伐｜The Legend of Social Studies Heroes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=JetBrains+Mono:wght@600;800&family=Noto+Sans+TC:wght@500;700;900&family=Noto+Serif+TC:wght@700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+  <style>
+    .arena-pane {
+      position: absolute;
+      inset: 0;
+      z-index: 25;
+      overflow-y: auto;
+      padding: 12px;
+      background: rgba(11, 14, 20, 0.92);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+    }
+    .arena-card {
+      width: min(100%, 620px);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .arena-card h2 {
+      margin: 0;
+      font-family: var(--font-serif);
+      color: var(--dq-gold-bright);
+      font-size: 1.15rem;
+    }
+    .arena-card label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 800;
+      color: var(--dq-gold-bright);
+      margin-bottom: 3px;
+    }
+    .arena-card input, .arena-card select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1.5px solid var(--dq-gold);
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    .arena-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px 12px;
+    }
+    .arena-dim { font-size: 0.8rem; color: rgba(248, 246, 238, 0.78); line-height: 1.5; margin: 0; }
+    .arena-me-banner {
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(2, 132, 199, 0.22);
+      border: 1.5px solid #38BDF8;
+      font-size: 0.88rem;
+      font-weight: 700;
+      line-height: 1.45;
+    }
+    #hudLog {
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1.5px solid rgba(245, 198, 59, 0.35);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: #FEF08A;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+    #screen-game {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .corner {
+      position: absolute;
+      z-index: 10;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(245, 198, 59, 0.45);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 0.72rem;
+      min-width: 122px;
+      pointer-events: none;
+    }
+    .corner.tl { top: 8px; left: 8px; }
+    .corner.tr { top: 8px; right: 8px; }
+    .corner.bl { bottom: 8px; left: 8px; }
+    .corner.br { bottom: 8px; right: 8px; }
+    .hpbar { height: 7px; background: #334155; border-radius: 4px; overflow: hidden; margin: 3px 0; }
+    .hpbar i { display: block; height: 100%; background: #22c55e; }
+    #deadOverlay {
+      position: absolute;
+      inset: 0;
+      z-index: 18;
+      background: rgba(15, 10, 14, 0.78);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 6px;
+      padding: 14px;
+    }
+    #deadOverlay .deadTitle { font-size: 1.4rem; font-weight: 900; color: #FCA5A5; }
+    #deadOverlay .deadCount { font-size: 1.1rem; font-weight: 800; color: #FACC15; }
+    #battleBox {
+      position: absolute;
+      inset: auto 12px 12px 12px;
+      z-index: 22;
+      max-width: 660px;
+      margin: 0 auto;
+      background: rgba(15, 23, 42, 0.96);
+      color: #F8FAFC;
+      border: 3px solid var(--dq-gold-bright);
+      border-radius: 14px;
+      padding: 14px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.78);
+    }
+    #battleBox h3 { margin: 0 0 6px; color: var(--dq-gold-bright); font-size: 1rem; }
+    #battleBox .stem { font-size: 0.98rem; font-weight: 700; margin: 0 0 8px; line-height: 1.45; }
+    #battleBox .opt {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 8px 12px;
+      margin: 5px 0;
+      border-radius: 8px;
+      border: 1.5px solid rgba(56, 189, 248, 0.55);
+      background: rgba(30, 41, 59, 0.9);
+      color: #F8FAFC;
+      font-size: 0.92rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #battleBox .opt:hover { border-color: #FEF08A; background: rgba(2, 132, 199, 0.38); }
+    #battleBox .hint { margin: 6px 0 0; font-size: 0.74rem; color: #94A3B8; }
+    .tag { background: #0284c7; color: #fff; border-radius: 6px; padding: 2px 8px; font-size: 0.75rem; }
+    .roomcode { font-size: 2rem; text-align: center; letter-spacing: 0.3em; color: #FACC15; font-family: var(--font-mono); font-weight: 800; }
+    .lobby-p { background: rgba(30, 41, 59, 0.85); border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 8px; padding: 7px 10px; font-size: 0.86rem; }
+    .arena-card table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+    .arena-card th, .arena-card td { border: 1px solid rgba(148, 163, 184, 0.35); padding: 5px; text-align: center; }
+    .arena-card th { background: rgba(245, 198, 59, 0.16); color: var(--dq-gold-bright); }
+    .wrong, .match { background: rgba(30, 41, 59, 0.8); border-radius: 8px; padding: 8px 10px; font-size: 0.82rem; border: 1px solid rgba(148, 163, 184, 0.3); }
+    .arena-toast {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 99;
+      background: rgba(15, 23, 42, 0.95);
+      border: 2px solid var(--dq-gold-bright);
+      color: #FEF08A;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 0.88rem;
+      font-weight: 800;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    }
+  </style>
+  <script defer src="https://www.gstatic.com/ajax/libs/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/ajax/libs/firebasejs/10.12.0/firebase-database-compat.js"></script>
+  <script>window.U3_TEST_MODE = true;</script>
+  <script defer src="data/questions.js"></script>
+  <script defer src="data/world_content.js"></script>
+  <script defer src="js/art_manifest.js"></script>
+  <script defer src="js/save.js"></script>
+  <script defer src="js/arena.js?v=5"></script>
 </head>
 <body>
-<div class="wrap">
-<h1>🏟️ 社會英雄傳說・競技場<br><small>廟埕合作討伐（第一期）</small></h1>
-<div id="toast" class="hidden"></div>
+  <div id="toast" class="arena-toast hidden"></div>
 
-<section id="screen-login" class="card">
-  <h2>登入（沿用主線帳號）</h2>
-  <label>班級</label><input id="inClass" value="607" maxlength="8">
-  <label>座號</label><input id="inSeat" inputmode="numeric" maxlength="4" placeholder="例：05">
-  <label>PIN（4 位數字）</label><input id="inPin" type="password" inputmode="numeric" maxlength="4" placeholder="主線遊戲的 PIN">
-  <button id="loginBtn" class="big">登入競技場</button>
-  <p class="dim">角色、等級與裝備會從主線存檔自動帶入（練得強就真的強）。尚未創角請先回主遊戲建立角色。</p>
-  <p><a href="index.html" style="color:#fbbf24">← 回主遊戲</a></p>
-</section>
+  <div class="rpg-shell">
+    <div class="switch-console">
+      <!-- 左側 Joy-Con 握把（與主線遊戲完全一致的類比搖桿配置） -->
+      <aside class="joycon-left" aria-label="左側握把：類比搖桿與競技場選單">
+        <div class="joycon-rail-badge">L・ARENA</div>
 
-<section id="screen-menu" class="card hidden">
-  <div id="meInfo"></div>
-  <h2>開房設定（房主）</h2>
-  <label>題目範圍</label>
-  <select id="selScope"><option value="mix" selected>全部題目（混合）</option><option value="u3">第三單元</option><option value="u41">4-1 風俗與信仰</option><option value="u42">4-2 道德與法律</option></select>
-  <label>一局時間</label>
-  <select id="selSec"><option value="180">3 分鐘</option><option value="240" selected>4 分鐘</option><option value="300">5 分鐘</option></select>
-  <label>AI 同學程度</label>
-  <select id="selAi"><option value="easy">簡單</option><option value="normal" selected>普通</option></select>
-  <label><input type="checkbox" id="chkHandicap" style="width:auto"> 老師讓分（低等級同學加成）</label>
-  <select id="selHandicapPct"><option value="10">+10%</option><option value="20" selected>+20%</option><option value="30">+30%</option></select>
-  <button id="createBtn" class="big">🏠 開房間（產生房間碼）</button>
-  <label>加入房間（輸入房間碼）</label>
-  <input id="inRoom" inputmode="numeric" maxlength="4" placeholder="4 位數房間碼">
-  <button id="joinBtn" class="big secondary">🚪 加入房間</button>
-  <button id="soloBtn" class="big secondary">🤖 單人練習（AI 補位）</button>
-  <button id="teacherBtn" class="secondary">📊 老師後台</button>
-  <p class="dim">玩法：清木箱搶補給→答題打小怪→Boss 登場先答對 2 題破護盾→團隊累計答對約 24 題打倒 Boss（破盾題計入，裝備越強進度越快）。每局 Boss 從主線出現過的 Boss 中隨機登場，題目預設全部題目混合出現。死亡後等 10 秒在出生點以 50% 血量復活；連續答錯扣血加重（第 2 次 1.5 倍、第 3 次 2 倍並鎖定答題 5 秒），不要亂猜！結算後可「再來一場」同房間連續挑戰。</p>
-</section>
+        <div class="joycon-util-stack">
+          <a class="joycon-btn" href="index.html" style="text-decoration:none;text-align:center;">← 回主遊戲</a>
+          <button type="button" class="joycon-btn" id="teacherBtnTop">📊 老師後台</button>
+        </div>
 
-<section id="screen-lobby" class="card hidden">
-  <h2>房間碼</h2><div class="roomcode" id="roomCodeText"></div>
-  <div id="lobbySettings" class="dim"></div>
-  <div id="lobbyPlayers"></div>
-  <button id="startBtn" class="big">▶ 開始討伐</button>
-  <button id="lobbyLeaveBtn" class="secondary">離開房間（房主＝解散房間）</button>
-</section>
+        <div class="analog-joystick">
+          <div class="analog-base" id="analogBase" role="application" aria-label="類比式方向搖桿">
+            <span class="analog-dir-indicator dir-up" id="analogDirUp" aria-hidden="true">▲</span>
+            <span class="analog-dir-indicator dir-down" id="analogDirDown" aria-hidden="true">▼</span>
+            <span class="analog-dir-indicator dir-left" id="analogDirLeft" aria-hidden="true">◀</span>
+            <span class="analog-dir-indicator dir-right" id="analogDirRight" aria-hidden="true">▶</span>
+            <div class="analog-knob" id="analogKnob"></div>
+          </div>
+          <div class="joycon-prompt-pill" id="analogStatusPill">🕹️ 搖桿移動｜清怪召喚魔王</div>
+        </div>
 
-<section id="screen-game" class="hidden">
-  <div class="gameWrap">
-    <canvas id="arenaCanvas" width="720" height="624"></canvas>
-    <div id="hudPlayers"></div><div id="hudTimer"></div><div id="deadOverlay" class="hidden"></div>
-  </div>
-  <div id="hudLog"></div>
-  <div class="controls">
-    <div class="dpad">
-      <span></span><button data-dir="up">▲</button><span></span>
-      <button data-dir="left">◀</button><span></span><button data-dir="right">▶</button>
-      <span></span><button data-dir="down">▼</button><span></span>
+        <div class="joycon-util-stack">
+          <div class="joycon-prompt-pill keyboard-hint">WASD / 方向鍵 · 空白攻擊</div>
+        </div>
+      </aside>
+
+      <!-- 中央黑色 Switch 掌機螢幕 -->
+      <div class="switch-screen">
+        <header class="rpg-topbar dq-window" role="banner">
+          <div class="topbar-left">
+            <span class="rpg-title">🏟️ 競技場・廟埕合作討伐</span>
+            <span class="zone-pill" id="hudTimer">⏱ 準備中</span>
+          </div>
+          <div class="topbar-right">
+            <button type="button" class="top-mini-pill hidden" id="endBtn" title="結束本局（房主）">⏹ 結束本局</button>
+          </div>
+        </header>
+
+        <div id="hudLog">📢 歡迎來到競技場！登入後即可開房或單人練習。</div>
+
+        <main class="rpg-stage">
+          <div class="game-viewport">
+            <!-- 戰鬥畫布畫面 -->
+            <section id="screen-game" class="hidden">
+              <canvas id="arenaCanvas" class="rpg-canvas" width="720" height="624"></canvas>
+              <div id="hudPlayers"></div>
+              <div id="deadOverlay" class="hidden"></div>
+              <div id="battleBox" class="hidden"></div>
+            </section>
+
+            <!-- 1. 登入畫面 -->
+            <section id="screen-login" class="arena-pane">
+              <div class="arena-card dq-window">
+                <h2>🏟️ 競技場登入（沿用主線帳號）</h2>
+                <div class="arena-grid-2">
+                  <div>
+                    <label for="inClass">班級</label>
+                    <input id="inClass" value="607" maxlength="8">
+                  </div>
+                  <div>
+                    <label for="inSeat">座號</label>
+                    <input id="inSeat" inputmode="numeric" maxlength="4" placeholder="例：05">
+                  </div>
+                  <div>
+                    <label for="inPin">PIN（4 位數字）</label>
+                    <input id="inPin" type="password" inputmode="numeric" maxlength="4" placeholder="主線遊戲的 PIN">
+                  </div>
+                </div>
+                <button type="button" id="loginBtn" class="dq-btn dq-btn-primary">▶ 登入競技場</button>
+                <p class="arena-dim">角色、等級與裝備會從主線存檔自動帶入（練得強就真的強）。尚未創角請先回主遊戲建立角色。</p>
+              </div>
+            </section>
+
+            <!-- 2. 主選單與開房畫面 -->
+            <section id="screen-menu" class="arena-pane hidden">
+              <div class="arena-card dq-window">
+                <div id="meInfo" class="arena-me-banner"></div>
+                <h2>🏠 開房設定（房主）</h2>
+                <div class="arena-grid-2">
+                  <div>
+                    <label for="selScope">題目範圍</label>
+                    <select id="selScope"><option value="mix" selected>全部題目（混合）</option><option value="u3">第三單元</option><option value="u41">4-1 風俗與信仰</option><option value="u42">4-2 道德與法律</option></select>
+                  </div>
+                  <div>
+                    <label for="selSec">一局時間</label>
+                    <select id="selSec"><option value="180">3 分鐘</option><option value="240" selected>4 分鐘</option><option value="300">5 分鐘</option></select>
+                  </div>
+                  <div>
+                    <label for="selAi">AI 同學程度</label>
+                    <select id="selAi"><option value="easy">簡單</option><option value="normal" selected>普通</option></select>
+                  </div>
+                  <div>
+                    <label><input type="checkbox" id="chkHandicap" style="width:auto;margin-right:6px;">老師讓分（低等級加成）</label>
+                    <select id="selHandicapPct"><option value="10">+10%</option><option value="20" selected>+20%</option><option value="30">+30%</option></select>
+                  </div>
+                </div>
+                <button type="button" id="createBtn" class="dq-btn dq-btn-primary">🏠 開房間（產生房間碼）</button>
+                <div class="arena-grid-2">
+                  <div>
+                    <label for="inRoom">加入房間（4 位數房間碼）</label>
+                    <input id="inRoom" inputmode="numeric" maxlength="4" placeholder="4 位數房間碼">
+                  </div>
+                  <div style="display:flex;align-items:flex-end;">
+                    <button type="button" id="joinBtn" class="dq-btn" style="width:100%;">🚪 加入房間</button>
+                  </div>
+                </div>
+                <div class="arena-grid-2">
+                  <button type="button" id="soloBtn" class="dq-btn dq-btn-gold">🤖 單人練習（AI 補位）</button>
+                  <button type="button" id="teacherBtn" class="dq-btn">📊 老師後台</button>
+                </div>
+                <p class="arena-dim">玩法：清木箱拿補給 → <strong>清除所有小怪才會召喚魔王</strong> → 答題破盾並團隊累計約 24 題打倒魔王！<strong>答題時享有「🛡️ 思索結界」免疫火球與擦撞</strong>，但連續答錯扣血加重且第 3 次起鎖定答題 5 秒！</p>
+              </div>
+            </section>
+
+            <!-- 3. 房間大廳 -->
+            <section id="screen-lobby" class="arena-pane hidden">
+              <div class="arena-card dq-window">
+                <h2>🚪 等待隊友加入｜房間碼</h2>
+                <div class="roomcode" id="roomCodeText"></div>
+                <div id="lobbySettings" class="arena-dim" style="text-align:center;"></div>
+                <div id="lobbyPlayers" style="display:flex;flex-direction:column;gap:6px;"></div>
+                <button type="button" id="startBtn" class="dq-btn dq-btn-primary">▶ 開始討伐</button>
+                <button type="button" id="lobbyLeaveBtn" class="dq-btn">離開房間（房主＝解散房間）</button>
+              </div>
+            </section>
+
+            <!-- 4. 結算畫面 -->
+            <section id="screen-result" class="arena-pane hidden">
+              <div class="arena-card dq-window">
+                <h2 id="resultTitle"></h2>
+                <div id="resultTable" style="overflow-x:auto;"></div>
+                <div id="resultWrong" style="display:flex;flex-direction:column;gap:6px;"></div>
+                <button type="button" id="rematchBtn" class="dq-btn dq-btn-primary">🔁 再來一場（同房間・新 Boss・新題目）</button>
+                <p id="waitHostHint" class="arena-dim" style="display:none">等待房主按「再來一場」或解散房間…</p>
+                <div class="arena-grid-2">
+                  <button type="button" id="againBtn" class="dq-btn">離開房間回選單</button>
+                  <button type="button" id="csvBtn" class="dq-btn dq-btn-gold">⬇ 匯出成績 CSV</button>
+                </div>
+                <button type="button" id="dissolveBtn" class="dq-btn" style="display:none">解散房間（房主）</button>
+              </div>
+            </section>
+
+            <!-- 5. 老師後台 -->
+            <section id="screen-teacher" class="arena-pane hidden">
+              <div class="arena-card dq-window">
+                <h2>📊 競技場老師後台</h2>
+                <div id="teacherBody" style="display:flex;flex-direction:column;gap:6px;"></div>
+                <div class="arena-grid-2">
+                  <button type="button" id="csvBtn2" class="dq-btn dq-btn-gold" onclick="document.getElementById('csvBtn').click()">⬇ 匯出 CSV</button>
+                  <button type="button" id="backMenuBtn" class="dq-btn dq-btn-primary">回選單</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+
+      <!-- 右側 Joy-Con 握把（與主線遊戲完全一致的 A/B 鍵配置） -->
+      <aside class="joycon-right" aria-label="右側握把：A 鍵攻擊與藥水按鈕">
+        <div class="joycon-rail-badge">R・RAID</div>
+
+        <div class="joycon-util-stack">
+          <button type="button" class="joycon-btn" id="endBtnRight" onclick="document.getElementById('endBtn').click()">⏹ 結束本局</button>
+        </div>
+
+        <div class="switch-ab-cluster skill-aim-wrap">
+          <div class="skill-aim-pad">
+            <button type="button" class="action-btn btn-a" id="btnA" aria-label="A 鍵：揮劍攻擊">
+              <span>A</span>
+              <span class="btn-sub">揮劍攻擊</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="joycon-util-stack">
+          <button type="button" class="joycon-btn joycon-mini-btn btn-b-compact" id="btnB">🧪 藥水 (K)</button>
+          <div class="joycon-prompt-pill" id="arenaPromptPill">⚔️ A鍵攻擊｜K鍵喝藥水</div>
+        </div>
+      </aside>
     </div>
-    <div class="ab">
-      <button id="btnB" class="secondary">🧪</button>
-      <button id="btnA">⚔️</button>
-    </div>
   </div>
-  <p class="dim">鍵盤：方向鍵/WASD 移動、空白鍵攻擊、K 用藥水（每局 2 瓶）。武器命中觸發答題，答對才造成傷害；死亡等 10 秒自動復活。</p>
-  <button id="endBtn" class="secondary">⏹ 結束本局（房主）</button>
-</section>
-
-<section id="screen-result" class="card hidden">
-  <h2 id="resultTitle"></h2>
-  <div id="resultTable"></div>
-  <div id="resultWrong"></div>
-  <button id="rematchBtn" class="big">🔁 再來一場（同房間・新 Boss・新題目）</button>
-  <p id="waitHostHint" class="dim" style="display:none">等待房主按「再來一場」或解散房間…</p>
-  <button id="againBtn" class="secondary">離開房間回選單</button>
-  <button id="dissolveBtn" class="secondary" style="display:none">解散房間（房主）</button>
-  <button id="csvBtn" class="secondary">⬇ 匯出成績 CSV</button>
-</section>
-
-<section id="screen-teacher" class="card hidden">
-  <h2>📊 老師後台</h2>
-  <div id="teacherBody"></div>
-  <button id="csvBtn2" class="secondary" onclick="document.getElementById('csvBtn').click()">⬇ 匯出 CSV</button>
-  <button id="backMenuBtn" class="secondary">回選單</button>
-</section>
-</div>
-<div id="battleBox" class="hidden"></div>
 </body>
 </html>
