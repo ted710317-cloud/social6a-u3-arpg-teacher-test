@@ -697,8 +697,9 @@ function writeRewards(result) {
   }
   // 2) 主線金幣 + 披風入背包：讀帳號→只改 coins/inventory→以 U3_SAVE 規格化寫回
   if (window.U3_SAVE) {
-    tasks.push(window.U3_SAVE.loadStudentStateOnce(App.me.seatNo, App.me.classCode).then(function(acc){
-      if(!acc||!acc.slots[App.me.slotId]) return;
+    tasks.push(window.U3_SAVE.loadStudentStateOnce(App.me.seatNo, App.me.classCode).then(function(res){
+      var acc=(res&&res.record!==undefined)?res.record:res;
+      if(!acc||!acc.slots||!acc.slots[App.me.slotId]) return;
       var slot=JSON.parse(JSON.stringify(acc.slots[App.me.slotId]));
       slot.progress.coins=(slot.progress.coins||0)+mine.coins;
       if (result.win && slot.progress.inventory.indexOf(ARENA_CAPE_ID)<0) slot.progress.inventory.push(ARENA_CAPE_ID);
@@ -881,10 +882,13 @@ function doLogin() {
   if (!cc||!seat||pin.length!==4){ toast('請輸入班級、座號與 4 位 PIN'); return; }
   if (App.testMode) { setMe(mockSlot(), cc, seat, '1'); return; }
   if (!window.U3_SAVE){ toast('存檔模組未載入'); return; }
-  window.U3_SAVE.loadStudentStateOnce(seat, cc).then(function(acc){
+  var normCc=window.U3_SAVE.resolveClassCode?window.U3_SAVE.resolveClassCode(cc):cc;
+  var normSeat=window.U3_SAVE.normalizeSeatNo?window.U3_SAVE.normalizeSeatNo(seat):seat;
+  window.U3_SAVE.loadStudentStateOnce(seat, cc).then(function(res){
+    var acc=(res&&res.record!==undefined)?res.record:res;
     if (!acc){ toast('找不到帳號，請先到主遊戲創角'); return; }
-    if (acc.pinHash !== window.U3_SAVE.hashPin(seat, pin, cc)){ toast('PIN 不正確'); return; }
-    var slotId=['1','2','3'].filter(function(s){return acc.slots[s];})[0];
+    if (acc.pinHash && acc.pinHash !== window.U3_SAVE.hashPin(normSeat, pin, normCc)){ toast('PIN 不正確'); return; }
+    var slotId=['1','2','3'].filter(function(s){return acc.slots&&acc.slots[s];})[0];
     if (!slotId){ toast('尚未創角，請先到主遊戲建立角色'); return; }
     App.account=acc; setMe(acc.slots[slotId], acc.classCode, acc.seatNo, slotId);
   }).catch(function(){ toast('讀取存檔失敗，請檢查網路'); });
