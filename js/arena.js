@@ -877,6 +877,21 @@ function renderTeacher() {
 }
 
 /* ---------- 登入與選單 ---------- */
+function hasAnySlot(acc) {
+  return !!(acc && acc.slots && ['1','2','3'].some(function(s){ return !!acc.slots[s]; }));
+}
+function loadCloudAccountReadOnly(normSeat, normCc) {
+  var db = fbDb();
+  if (!db || !normSeat) return Promise.resolve(null);
+  var path = (normCc === '607')
+    ? ('lingyi_607/social_u3_arpg/students/' + normSeat)
+    : ('lingyi_607/social_u3_arpg/classes/' + normCc + '/students/' + normSeat);
+  return db.ref(path).once('value').then(function(snap){
+    var raw = snap && typeof snap.val === 'function' ? snap.val() : null;
+    if (!raw || !window.U3_SAVE) return null;
+    return window.U3_SAVE.normalizeSaveRecord(raw, normCc);
+  }).catch(function(){ return null; });
+}
 function doLogin() {
   var cc=$('inClass').value.trim(), seat=$('inSeat').value.trim(), pin=$('inPin').value.trim();
   if (!cc||!seat||pin.length!==4){ toast('請輸入班級、座號與 4 位 PIN'); return; }
@@ -886,6 +901,9 @@ function doLogin() {
   var normSeat=window.U3_SAVE.normalizeSeatNo?window.U3_SAVE.normalizeSeatNo(seat):seat;
   window.U3_SAVE.loadStudentStateOnce(seat, cc).then(function(res){
     var acc=(res&&res.record!==undefined)?res.record:res;
+    if (hasAnySlot(acc)) return acc;
+    return loadCloudAccountReadOnly(normSeat, normCc).then(function(cloudAcc){ return cloudAcc || acc; });
+  }).then(function(acc){
     if (!acc){ toast('找不到帳號，請先到主遊戲創角'); return; }
     if (acc.pinHash && acc.pinHash !== window.U3_SAVE.hashPin(normSeat, pin, normCc)){ toast('PIN 不正確'); return; }
     var slotId=['1','2','3'].filter(function(s){return acc.slots&&acc.slots[s];})[0];
