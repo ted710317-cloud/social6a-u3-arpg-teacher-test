@@ -480,6 +480,20 @@
       eduConcept: "守法是底線：法律具有強制力，違反規定必須依法受罰。",
       skillKey: "patrol_guard"
     },
+        {
+      id: "eq_cape_arena_cape",
+      slot: "cape",
+      name: "競技場勇士披風",
+      spriteKey: "eq_cape_arena_cape",
+      tier: "競技場限定",
+      price: 0,
+      bossDropOnly: true,
+      atkBonus: 2,
+      hpBonus: 20,
+      desc: "競技場合作討伐勝利限定！廟埕金紅披風，象徵與同學並肩作戰的榮耀。",
+      eduConcept: "合作與共好：與同學一起解決問題、守護彼此，是生活規範的實踐。",
+      skillKey: "arena_cape_honor"
+    },
     {
       id: "eq_wpn_police_baton",
       slot: "weapon",

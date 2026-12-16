@@ -217,6 +217,13 @@
         up: 'assets/sprites/equip/eq_cape_police_uniform-up.png',
         right: 'assets/sprites/equip/eq_cape_police_uniform-right.png',
       },
+      eq_cape_arena_cape: {
+        slot: 'cape',
+        layer: 0,
+        down: 'assets/sprites/equip/eq_cape_arena_cape-down.png',
+        up: 'assets/sprites/equip/eq_cape_arena_cape-up.png',
+        right: 'assets/sprites/equip/eq_cape_arena_cape-right.png',
+      },
       eq_wpn_police_baton: {
         slot: 'weapon',
         layer: 3,
@@ -307,6 +314,7 @@
       eq_head_police_cap: 'assets/sprites/icons/eq_head_police_cap.png',
       eq_cape_police_uniform: 'assets/sprites/icons/eq_cape_police_uniform.png',
       eq_wpn_police_baton: 'assets/sprites/icons/eq_wpn_police_baton.png',
+      eq_cape_arena_cape: 'assets/sprites/icons/eq_cape_arena_cape.png',
     },
 
     NPC_SPRITES: {

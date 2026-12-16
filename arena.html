@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>社會英雄傳說｜競技場（廟埕合作討伐）</title>
+<style>
+*{box-sizing:border-box} body{margin:0;font-family:"Noto Sans TC",sans-serif;background:#1c1917;color:#f5f0e6}
+.wrap{max-width:780px;margin:0 auto;padding:10px}
+h1{font-size:1.25rem;text-align:center;margin:8px 0}
+.card{background:#292524;border:2px solid #b45309;border-radius:14px;padding:16px;margin:10px 0}
+.hidden{display:none!important}
+label{display:block;margin:8px 0 4px}
+input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #78716c;font-size:1rem}
+button{cursor:pointer;border:0;border-radius:10px;padding:12px 16px;font-size:1rem;background:#b45309;color:#fff;margin:6px 4px 0 0}
+button.secondary{background:#44403c}
+button.big{width:100%;font-size:1.1rem}
+#arenaCanvas{width:100%;height:auto;background:#444;border-radius:10px;touch-action:none}
+.gameWrap{position:relative}
+.corner{position:absolute;background:rgba(0,0,0,.6);border-radius:8px;padding:4px 8px;font-size:.72rem;min-width:118px}
+.corner.tl{top:6px;left:6px}.corner.tr{top:6px;right:6px}.corner.bl{bottom:6px;left:6px}.corner.br{bottom:6px;right:6px}
+.hpbar{height:8px;background:#3f3f46;border-radius:4px;overflow:hidden}.hpbar i{display:block;height:100%;background:#22c55e}
+#hudTimer{position:absolute;top:6px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:4px 12px;border-radius:999px;font-weight:700}
+#hudLog{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);text-align:center;font-size:.75rem;text-shadow:0 1px 2px #000;pointer-events:none}
+#deadOverlay{position:absolute;inset:0;background:rgba(20,10,10,.72);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;z-index:15;border-radius:10px;padding:10px}
+#deadOverlay .deadTitle{font-size:1.4rem;font-weight:700}
+#deadOverlay .deadCount{font-size:1.1rem;color:#fbbf24;margin:6px 0}
+#battleBox{position:fixed;inset:auto 10px 10px 10px;max-width:640px;margin:0 auto;background:#fff7ed;color:#1c1917;border:3px solid #b45309;border-radius:14px;padding:14px;z-index:20}
+#battleBox .stem{font-size:1.05rem;font-weight:600}
+#battleBox .opt{display:block;width:100%;text-align:left;background:#ffedd5;color:#1c1917;border:2px solid #fdba74;margin:6px 0;font-size:1rem}
+.tag{background:#0ea5e9;color:#fff;border-radius:6px;padding:2px 8px;font-size:.8rem}
+.controls{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
+.dpad{display:grid;grid-template-columns:52px 52px 52px;grid-template-rows:52px 52px 52px;gap:4px}
+.dpad button{margin:0;padding:0;font-size:1.2rem;background:#44403c}
+.ab button{width:64px;height:64px;border-radius:50%;font-size:1.3rem}
+table{width:100%;border-collapse:collapse;font-size:.85rem} th,td{border:1px solid #57534e;padding:6px;text-align:center}
+.wrong{background:#3f3f46;border-radius:8px;padding:8px;margin:6px 0}
+.dim{opacity:.75;font-size:.85rem}
+#toast{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:999px;z-index:50}
+.lobby-p{background:#3f3f46;border-radius:8px;padding:8px;margin:6px 0}
+.roomcode{font-size:2rem;text-align:center;letter-spacing:.3em;color:#fbbf24}
+</style>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+<script>window.U3_TEST_MODE = true;</script>
+<script defer src="data/questions.js"></script>
+<script defer src="data/world_content.js"></script>
+<script defer src="js/art_manifest.js"></script>
+<script defer src="js/save.js"></script>
+<script defer src="js/arena.js"></script>
+</head>
+<body>
+<div class="wrap">
+<h1>🏟️ 社會英雄傳說・競技場<br><small>廟埕合作討伐（第一期）</small></h1>
+<div id="toast" class="hidden"></div>
+
+<section id="screen-login" class="card">
+  <h2>登入（沿用主線帳號）</h2>
+  <label>班級</label><input id="inClass" value="607" maxlength="8">
+  <label>座號</label><input id="inSeat" inputmode="numeric" maxlength="4" placeholder="例：05">
+  <label>PIN（4 位數字）</label><input id="inPin" type="password" inputmode="numeric" maxlength="4" placeholder="主線遊戲的 PIN">
+  <button id="loginBtn" class="big">登入競技場</button>
+  <p class="dim">角色、等級與裝備會從主線存檔自動帶入（練得強就真的強）。尚未創角請先回主遊戲建立角色。</p>
+  <p><a href="index.html" style="color:#fbbf24">← 回主遊戲</a></p>
+</section>
+
+<section id="screen-menu" class="card hidden">
+  <div id="meInfo"></div>
+  <h2>開房設定（房主）</h2>
+  <label>題目範圍</label>
+  <select id="selScope"><option value="mix" selected>全部題目（混合）</option><option value="u3">第三單元</option><option value="u41">4-1 風俗與信仰</option><option value="u42">4-2 道德與法律</option></select>
+  <label>一局時間</label>
+  <select id="selSec"><option value="180">3 分鐘</option><option value="240" selected>4 分鐘</option><option value="300">5 分鐘</option></select>
+  <label>AI 同學程度</label>
+  <select id="selAi"><option value="easy">簡單</option><option value="normal" selected>普通</option></select>
+  <label><input type="checkbox" id="chkHandicap" style="width:auto"> 老師讓分（低等級同學加成）</label>
+  <select id="selHandicapPct"><option value="10">+10%</option><option value="20" selected>+20%</option><option value="30">+30%</option></select>
+  <button id="createBtn" class="big">🏠 開房間（產生房間碼）</button>
+  <label>加入房間（輸入房間碼）</label>
+  <input id="inRoom" inputmode="numeric" maxlength="4" placeholder="4 位數房間碼">
+  <button id="joinBtn" class="big secondary">🚪 加入房間</button>
+  <button id="soloBtn" class="big secondary">🤖 單人練習（AI 補位）</button>
+  <button id="teacherBtn" class="secondary">📊 老師後台</button>
+  <p class="dim">玩法：清木箱搶補給→答題打小怪→Boss 登場先答對 2 題破護盾→團隊累計答對約 24 題打倒 Boss（破盾題計入，裝備越強進度越快）。每局 Boss 從主線出現過的 Boss 中隨機登場，題目預設全部題目混合出現。死亡後等 10 秒在出生點以 50% 血量復活；連續答錯扣血加重（第 2 次 1.5 倍、第 3 次 2 倍並鎖定答題 5 秒），不要亂猜！結算後可「再來一場」同房間連續挑戰。</p>
+</section>
+
+<section id="screen-lobby" class="card hidden">
+  <h2>房間碼</h2><div class="roomcode" id="roomCodeText"></div>
+  <div id="lobbySettings" class="dim"></div>
+  <div id="lobbyPlayers"></div>
+  <button id="startBtn" class="big">▶ 開始討伐</button>
+  <button id="lobbyLeaveBtn" class="secondary">離開房間（房主＝解散房間）</button>
+</section>
+
+<section id="screen-game" class="hidden">
+  <div class="gameWrap">
+    <canvas id="arenaCanvas" width="720" height="624"></canvas>
+    <div id="hudPlayers"></div><div id="hudTimer"></div><div id="hudLog"></div><div id="deadOverlay" class="hidden"></div>
+  </div>
+  <div class="controls">
+    <div class="dpad">
+      <span></span><button data-dir="up">▲</button><span></span>
+      <button data-dir="left">◀</button><span></span><button data-dir="right">▶</button>
+      <span></span><button data-dir="down">▼</button><span></span>
+    </div>
+    <div class="ab">
+      <button id="btnB" class="secondary">🧪</button>
+      <button id="btnA">⚔️</button>
+    </div>
+  </div>
+  <p class="dim">鍵盤：方向鍵/WASD 移動、空白鍵攻擊、K 用藥水（每局 2 瓶）。武器命中觸發答題，答對才造成傷害；死亡等 10 秒自動復活。</p>
+  <button id="endBtn" class="secondary">⏹ 結束本局（房主）</button>
+</section>
+
+<section id="screen-result" class="card hidden">
+  <h2 id="resultTitle"></h2>
+  <div id="resultTable"></div>
+  <div id="resultWrong"></div>
+  <button id="rematchBtn" class="big">🔁 再來一場（同房間・新 Boss・新題目）</button>
+  <p id="waitHostHint" class="dim" style="display:none">等待房主按「再來一場」或解散房間…</p>
+  <button id="againBtn" class="secondary">離開房間回選單</button>
+  <button id="dissolveBtn" class="secondary" style="display:none">解散房間（房主）</button>
+  <button id="csvBtn" class="secondary">⬇ 匯出成績 CSV</button>
+</section>
+
+<section id="screen-teacher" class="card hidden">
+  <h2>📊 老師後台</h2>
+  <div id="teacherBody"></div>
+  <button id="csvBtn2" class="secondary" onclick="document.getElementById('csvBtn').click()">⬇ 匯出 CSV</button>
+  <button id="backMenuBtn" class="secondary">回選單</button>
+</section>
+</div>
+<div id="battleBox" class="hidden"></div>
+</body>
+</html>
