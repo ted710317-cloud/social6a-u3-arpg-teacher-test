@@ -11,7 +11,7 @@ var BOSS_PROGRESS_NEEDED = 24, BOSS_REF_DMG = 110, BOSS_GAIN_MIN = 0.7, BOSS_GAI
 var ANSWER_LOCK_MS = 5000;
 var RTDB_ARENA = 'lingyi_607/arena';
 var TILE = 48, COLS = 15, ROWS = 13;
-var TICK_MS = 100, STATE_SYNC_MS = 200;
+var TICK_MS = 50, STATE_SYNC_MS = 200;
 var BOSS_SPAWN_SEC = 60, MATCH_SEC_DEFAULT = 240;
 var CRIT_MS = 6500, FAST_MS = 12500; // 與主線 engine 相同
 var BOSS_PROJ_DMG = 24, BOSS_CONTACT_DMG = 20;
@@ -358,7 +358,7 @@ function playerAttack(sim, p) {
 function playerMove(sim, p, dir) {
   if (p.state!=='alive' || sim.battles[p.pid]) return;
   p.dir = dir;
-  var stepMs = sim.now<p.speedUntil ? 120 : 180;
+  var stepMs = sim.now<p.speedUntil ? 100 : 150;
   if (sim.now<p.moveCd) return;
   var d = {up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]}[dir];
   var nx=p.x+d[0], ny=p.y+d[1];
@@ -569,6 +569,7 @@ function startLocalMatch(profiles) {
   App.mode='local'; App.isHost=true; App.lastProfiles=profiles;
   App.settings.bossId=pickRandomBossId(); /* 每局重新隨機 Boss */
   App.matchNo=(App.matchNo||0)+1; App._curMatchNo=App.matchNo;
+  resetVisState();
   App.sim=createSim(App.settings, profiles);
   App.snap=snapshot(App.sim);
   clearInterval(App.tickTimer);
@@ -610,6 +611,7 @@ function watchRoom() {
     if (v.phase==='lobby') renderLobby(v);
     if (v.phase==='play' && (v.matchNo||0)!==App._curMatchNo) {
       App._curMatchNo=v.matchNo||0; App._doneShown=false; App.snap=null;
+      resetVisState();
       showScreen('game');
       if (App.isHost && App._hostMatchNo!==App._curMatchNo) { App._hostMatchNo=App._curMatchNo; hostLoop(v); }
     }
@@ -741,11 +743,57 @@ function heroSprite(profile, dir) {
   var b=bodies[profile.heroId]||bodies.zhen; if(!b) return null;
   return dir==='left'?b.right:(b[dir]||b.down);
 }
+var visState = { players: {}, monsters: {}, boss: null, rafId: 0, lastTs: 0 };
+function resetVisState() {
+  visState.players = {};
+  visState.monsters = {};
+  visState.boss = null;
+}
+function lerpEntity(cur, tx, ty, alpha) {
+  if (!cur || Math.hypot(tx - cur.x, ty - cur.y) > 2.5) {
+    return { x: tx, y: ty, moving: false };
+  }
+  var dx = tx - cur.x, dy = ty - cur.y;
+  var moving = Math.hypot(dx, dy) > 0.03;
+  return { x: cur.x + dx * alpha, y: cur.y + dy * alpha, moving: moving };
+}
+function startRenderLoop() {
+  if (visState.rafId || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return;
+  visState.lastTs = 0;
+  function frame(ts) {
+    if (!App.snap || ($('screen-game') && $('screen-game').classList.contains('hidden'))) {
+      visState.rafId = 0;
+      return;
+    }
+    var dtSec = visState.lastTs ? Math.min(0.1, Math.max(0.008, (ts - visState.lastTs) / 1000)) : 0.016;
+    visState.lastTs = ts;
+    renderCanvas(dtSec);
+    visState.rafId = window.requestAnimationFrame(frame);
+  }
+  visState.rafId = window.requestAnimationFrame(frame);
+}
+function stopRenderLoop() {
+  if (visState.rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(visState.rafId);
+  }
+  visState.rafId = 0;
+}
 function render() {
+  var snap=App.snap; if(!snap) return;
+  renderHud(snap); renderBattle(snap);
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    startRenderLoop();
+  } else {
+    renderCanvas(0.05);
+  }
+}
+function renderCanvas(dtSec) {
   var snap=App.snap; if(!snap) return;
   var cv=$('arenaCanvas'); if(!cv) return;
   var ctx=null; try { ctx=cv.getContext('2d'); } catch(e) { ctx=null; }
-  if (!ctx) { renderHud(snap); renderBattle(snap); return; }
+  if (!ctx) return;
+  var alpha = Math.min(1, (dtSec || 0.016) * 18);
+  var nowMs = Date.now();
   var A=window.U3_ART||{}; var tiles=(A.TILESETS||{}).zone_4_1_customs||{};
   ctx.clearRect(0,0,cv.width,cv.height);
   for (var y=0;y<ROWS;y++) for (var x=0;x<COLS;x++) {
@@ -758,24 +806,29 @@ function render() {
   snap.crates.forEach(function(k){ var p=k.split(','); var px=+p[0]*TILE, py=+p[1]*TILE; if(!drawImg(ctx,(A.PROP_SPRITES||{}).crate,px+4,py+6,TILE-8,TILE-8)){ ctx.fillStyle='#a9743c'; ctx.fillRect(px+6,py+8,TILE-12,TILE-12); ctx.strokeStyle='#6e451c'; ctx.strokeRect(px+6,py+8,TILE-12,TILE-12);} });
   snap.crystals.forEach(function(c){ if(!c.ready) return; var px=c.x*TILE+TILE/2, py=c.y*TILE+TILE/2; ctx.fillStyle='#7dd3fc'; ctx.beginPath(); ctx.moveTo(px,py-14); ctx.lineTo(px+10,py); ctx.lineTo(px,py+14); ctx.lineTo(px-10,py); ctx.closePath(); ctx.fill(); ctx.strokeStyle='#e0f2fe'; ctx.stroke(); });
   snap.drops.forEach(function(d){ var px=d.x*TILE+TILE/2, py=d.y*TILE+TILE/2; ctx.font='20px sans-serif'; ctx.textAlign='center'; ctx.fillText({heal:'❤️',shield:'🛡️',speed:'👟',coin:'🪙'}[d.kind]||'✨',px,py+7); });
-  // 小怪（1.2 倍）
+  // 小怪（1.2 倍 + 平滑插值）
   snap.monsters.forEach(function(m){
-    var s=Math.round(TILE*1.2), px=m.x*TILE+TILE/2-s/2, py=m.y*TILE+TILE-s+4;
-    if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[m.defId],px,py,s,s)){ ctx.fillStyle='#7c3aed'; ctx.beginPath(); ctx.arc(m.x*TILE+24,m.y*TILE+24,16,0,7); ctx.fill(); }
-    hpBar(ctx,m.x*TILE+6,m.y*TILE+2,TILE-12,m.hp/m.maxHp,'#a78bfa');
+    var vm = visState.monsters[m.id] = lerpEntity(visState.monsters[m.id], m.x, m.y, alpha);
+    var s=Math.round(TILE*1.2), px=vm.x*TILE+TILE/2-s/2, py=vm.y*TILE+TILE-s+4;
+    if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[m.defId],px,py,s,s)){ ctx.fillStyle='#7c3aed'; ctx.beginPath(); ctx.arc(vm.x*TILE+24,vm.y*TILE+24,16,0,7); ctx.fill(); }
+    hpBar(ctx,vm.x*TILE+6,vm.y*TILE+2,TILE-12,m.hp/m.maxHp,'#a78bfa');
   });
-  // Boss（1.9 倍）
+  // Boss（1.9 倍 + 平滑插值）
   if (snap.boss) {
-    var b=snap.boss, bs=Math.round(TILE*1.9), bx=b.x*TILE+TILE/2-bs/2, by=b.y*TILE+TILE-bs+6;
-    if (b.shielded){ ctx.strokeStyle='rgba(96,165,250,0.9)'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(b.x*TILE+24,b.y*TILE+24,bs/2+4,0,7); ctx.stroke(); }
-    if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[b.defId],bx,by,bs,bs)){ ctx.fillStyle='#991b1b'; ctx.beginPath(); ctx.arc(b.x*TILE+24,b.y*TILE+24,30,0,7); ctx.fill(); }
-    hpBar(ctx,b.x*TILE-10,b.y*TILE-14,TILE+20,b.hp/b.maxHp,'#ef4444');
-    ctx.fillStyle='#fff'; ctx.font='bold 12px sans-serif'; ctx.textAlign='center'; ctx.fillText(b.name+(b.shielded?'（護盾 '+snap.shieldBreaks+'/2）':'（進度 '+(b.progress||0).toFixed(1)+'/'+(b.progressNeeded||24)+'）'), b.x*TILE+24, b.y*TILE-18);
+    var b=snap.boss;
+    visState.boss = lerpEntity(visState.boss, b.x, b.y, alpha);
+    var vb=visState.boss, bs=Math.round(TILE*1.9), bx=vb.x*TILE+TILE/2-bs/2, by=vb.y*TILE+TILE-bs+6;
+    if (b.shielded){ ctx.strokeStyle='rgba(96,165,250,0.9)'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(vb.x*TILE+24,vb.y*TILE+24,bs/2+4,0,7); ctx.stroke(); }
+    if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[b.defId],bx,by,bs,bs)){ ctx.fillStyle='#991b1b'; ctx.beginPath(); ctx.arc(vb.x*TILE+24,vb.y*TILE+24,30,0,7); ctx.fill(); }
+    hpBar(ctx,vb.x*TILE-10,vb.y*TILE-14,TILE+20,b.hp/b.maxHp,'#ef4444');
+    ctx.fillStyle='#fff'; ctx.font='bold 12px sans-serif'; ctx.textAlign='center'; ctx.fillText(b.name+(b.shielded?'（護盾 '+snap.shieldBreaks+'/2）':'（進度 '+(b.progress||0).toFixed(1)+'/'+(b.progressNeeded||24)+'）'), vb.x*TILE+24, vb.y*TILE-18);
   }
   snap.projectiles.forEach(function(pr){ ctx.fillStyle='#fb923c'; ctx.beginPath(); ctx.arc(pr.x*TILE+24,pr.y*TILE+24,7,0,7); ctx.fill(); });
-  // 玩家
+  // 玩家（平滑插值 + 移動律動）
   snap.players.forEach(function(p){
-    var px=p.x*TILE, py=p.y*TILE;
+    var vp = visState.players[p.pid] = lerpEntity(visState.players[p.pid], p.x, p.y, alpha);
+    var bob = vp.moving ? Math.sin(nowMs / 65) * 2.2 : 0;
+    var px=vp.x*TILE, py=vp.y*TILE+bob;
     ctx.save(); if(p.hidden) ctx.globalAlpha=0.45; if(p.state!=='alive') ctx.globalAlpha=0.5;
     var spr=heroSprite(p.profile,p.dir);
     if(!drawImg(ctx,spr,px+2,py-8,TILE-4,TILE+8,p.dir==='left')){ ctx.fillStyle=['#2563eb','#dc2626','#16a34a','#d97706'][p.idx]; ctx.beginPath(); ctx.arc(px+24,py+24,16,0,7); ctx.fill(); }
@@ -791,7 +844,6 @@ function render() {
     ctx.fillStyle='#fff'; ctx.font='11px sans-serif'; ctx.textAlign='center';
     ctx.fillText((p.ai?'🤖':'')+p.profile.name+(p.state==='dead'?' 💫'+(p.respawnLeft||0)+'秒後復活':(p.lockLeft>0?' 🔒'+p.lockLeft+'秒':'')), px+24, py-18);
   });
-  renderHud(snap); renderBattle(snap);
 }
 function hpBar(ctx,x,y,w,ratio,color){ ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(x,y,w,6); ctx.fillStyle=color; ctx.fillRect(x,y,Math.max(0,w*clamp(ratio,0,1)),6); }
 function renderHud(snap) {
@@ -804,7 +856,9 @@ function renderHud(snap) {
   }).join('');
   var mm=Math.floor(snap.timeLeft/60), ss=('0'+(snap.timeLeft%60)).slice(-2);
   $('hudTimer').textContent = snap.phase==='countdown'?'準備中…':'⏱ '+mm+':'+ss+(snap.boss?' 👑 '+snap.boss.name+' 答對進度 '+(snap.boss.progress||0).toFixed(1)+'/'+(snap.boss.progressNeeded||24)+'（團隊答對 '+(snap.teamBossCorrect||0)+' 題）':'');
-  $('hudLog').innerHTML=(snap.log||[]).map(function(l){return '<div>'+l+'</div>';}).join('');
+  var logs=snap.log||[];
+  var latestLog=logs.length?logs[logs.length-1]:'⚔️ 討伐進行中…';
+  $('hudLog').textContent='📢 '+latestLog;
   /* 死亡等待畫面：倒數＋隊友戰況 */
   var ov=$('deadOverlay');
   if (ov && App.me) {
@@ -840,6 +894,7 @@ function renderBattle(snap) {
 }
 function toast(msg){ var t=$('toast'); if(t){ t.textContent=msg; t.classList.remove('hidden'); setTimeout(function(){t.classList.add('hidden');},2600); } }
 function showScreen(name){
+  if (name !== 'game') stopRenderLoop();
   ['login','menu','lobby','game','result','teacher'].forEach(function(s){ var el=$('screen-'+s); if(el) el.classList.toggle('hidden', s!==name); });
 }
 function showLobby(){ showScreen('lobby'); $('roomCodeText').textContent=App.roomCode||''; }
