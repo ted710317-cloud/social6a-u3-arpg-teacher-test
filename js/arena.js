@@ -139,8 +139,9 @@ var MAP_ROWS = [
   '###############'
 ];
 function tileAt(x, y) {
-  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return '#';
-  return MAP_ROWS[y].charAt(x);
+  var ix = Math.round(x), iy = Math.round(y);
+  if (ix < 0 || iy < 0 || ix >= COLS || iy >= ROWS) return '#';
+  return MAP_ROWS[iy].charAt(ix);
 }
 var SPAWNS = [{x:1,y:1},{x:13,y:1},{x:1,y:11},{x:13,y:11}];
 var CRYSTALS = [{x:5,y:6},{x:7,y:11}];
@@ -331,10 +332,11 @@ function lowestHpPlayer(sim){
   return best;
 }
 function passable(sim, x, y, forBoss) {
-  var t = tileAt(x,y);
+  var ix = Math.round(x), iy = Math.round(y);
+  var t = tileAt(ix, iy);
   if (t==='#') return false;
-  if (sim.crates[x+','+y]) return false;
-  if (forBoss && (x<5||x>9||y<4||y>8)) return false;
+  if (sim.crates[ix+','+iy]) return false;
+  if (forBoss && (ix<5||ix>9||iy<4||iy>8)) return false;
   return true;
 }
 function occupiedByMonster(sim,x,y){ for(var i=0;i<sim.monsters.length;i++){ if(sim.monsters[i].x===x&&sim.monsters[i].y===y) return sim.monsters[i]; } return null; }
@@ -394,10 +396,10 @@ function damageMonster(sim, player, mon, dmg) {
 function maybeDrop(sim, x, y, fromMonster) {
   var r = Math.random();
   var kind = r<0.30?'heal':(r<0.50?'shield':(r<0.70?'speed':'coin'));
-  var dx=x, dy=y;
+  var dx=Math.round(x), dy=Math.round(y);
   if (kind==='heal'||kind==='shield') {
     var low = lowestHpPlayer(sim);
-    if (low) { var spots=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1]]; for(var i=0;i<spots.length;i++){ var nx=low.x+spots[i][0], ny=low.y+spots[i][1]; if(passable(sim,nx,ny)){dx=nx;dy=ny;break;} } }
+    if (low) { var lx=Math.round(low.x), ly=Math.round(low.y); var spots=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1]]; for(var i=0;i<spots.length;i++){ var nx=lx+spots[i][0], ny=ly+spots[i][1]; if(passable(sim,nx,ny)){dx=nx;dy=ny;break;} } }
   }
   sim.drops.push({id:sim.nextDropId++, kind:kind, x:dx, y:dy});
 }
