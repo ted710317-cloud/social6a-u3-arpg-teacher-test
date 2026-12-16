@@ -12,10 +12,114 @@ var ANSWER_LOCK_MS = 5000;
 var RTDB_ARENA = 'lingyi_607/arena';
 var TILE = 48, COLS = 15, ROWS = 13;
 var TICK_MS = 50, STATE_SYNC_MS = 200;
+var PLAYER_SPEED = 4.6, PLAYER_BOOST_SPEED = 6.2, PLAYER_RADIUS = 0.27;
 var BOSS_SPAWN_SEC = 60, MATCH_SEC_DEFAULT = 240;
 var CRIT_MS = 6500, FAST_MS = 12500; // 與主線 engine 相同
 var BOSS_PROJ_DMG = 24, BOSS_CONTACT_DMG = 20;
 var ARENA_CAPE_ID = 'eq_cape_arena_cape';
+
+/* ---------- 16-bit 競技場刺激配樂與音效引擎 ---------- */
+var ArenaAudio = {
+  ctx: null,
+  bgmEnabled: true,
+  sfxEnabled: true,
+  bgmTimer: null,
+  bgmStep: 0,
+  bgmMode: 'normal', // 'normal' | 'boss'
+  unlock: function () {
+    if (typeof window === 'undefined') return null;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!this.ctx) {
+      try { this.ctx = new AC(); } catch (_e) { return null; }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      try { this.ctx.resume(); } catch (_e) {}
+    }
+    return this.ctx;
+  },
+  tone: function (freq, dur, type, vol, slideTo, delay) {
+    if (!this.sfxEnabled && !delay) return;
+    var ctx = this.unlock();
+    if (!ctx || !freq) return;
+    var t0 = ctx.currentTime + (delay || 0);
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = type || 'square';
+    osc.frequency.setValueAtTime(freq, t0);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+    gain.gain.setValueAtTime(Math.max(0.0001, vol || 0.08), t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(t0); osc.stop(t0 + dur + 0.02);
+  },
+  bgmNote: function (freq, dur, type, vol) {
+    if (!this.bgmEnabled) return;
+    var ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !freq) return;
+    var t0 = ctx.currentTime;
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = type || 'square';
+    osc.frequency.setValueAtTime(freq, t0);
+    gain.gain.setValueAtTime(vol || 0.04, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(t0); osc.stop(t0 + dur + 0.02);
+  },
+  startBgm: function (mode) {
+    var nextMode = mode || 'normal';
+    if (this.bgmTimer && this.bgmMode === nextMode) return;
+    this.stopBgm();
+    this.bgmMode = nextMode;
+    if (!this.bgmEnabled || typeof window === 'undefined') return;
+    this.unlock();
+    var self = this;
+    // Phase 1: 150 BPM 熱血動感；Phase 2 Boss: 168 BPM 緊張刺激小調
+    var normalLead = [330,0,392,440,523,0,494,440, 392,0,440,523,587,0,523,494, 440,0,523,587,659,0,587,523, 494,440,392,440,330,0,392,0];
+    var normalBass = [165,165,220,165, 196,196,247,196, 175,175,220,175, 196,247,165,196];
+    var bossLead   = [330,330,494,0,440,392,370,0, 330,392,494,523,494,440,392,370, 294,294,440,0,392,370,330,0, 494,523,587,659,587,523,494,440];
+    var bossBass   = [110,220,110,220, 123,247,123,247, 98,196,98,196, 147,294,131,262];
+    var stepMs = nextMode === 'boss' ? 140 : 175;
+    this.bgmStep = 0;
+    this.bgmTimer = setInterval(function () {
+      if (!self.bgmEnabled) return;
+      var lead = self.bgmMode === 'boss' ? bossLead : normalLead;
+      var bass = self.bgmMode === 'boss' ? bossBass : normalBass;
+      var fL = lead[self.bgmStep % lead.length];
+      var fB = bass[self.bgmStep % bass.length];
+      if (fL) self.bgmNote(fL, stepMs * 0.00085, 'square', self.bgmMode === 'boss' ? 0.036 : 0.03);
+      if (fB) self.bgmNote(fB, stepMs * 0.0009, 'triangle', 0.05);
+      if (self.bgmMode === 'boss' && self.bgmStep % 2 === 1) self.bgmNote(980, 0.025, 'sawtooth', 0.012);
+      self.bgmStep += 1;
+    }, stepMs);
+  },
+  setBgmMode: function (mode) {
+    if (this.bgmMode !== mode && this.bgmEnabled) this.startBgm(mode);
+    else this.bgmMode = mode;
+  },
+  stopBgm: function () {
+    if (this.bgmTimer) { clearInterval(this.bgmTimer); this.bgmTimer = null; }
+  },
+  playSlash: function () { this.tone(520, 0.09, 'sawtooth', 0.07, 190); },
+  playCrate: function () { this.tone(240, 0.11, 'square', 0.08, 95); },
+  playPickup: function () { this.tone(660, 0.08, 'sine', 0.08); this.tone(880, 0.12, 'sine', 0.08, 0, 0.07); },
+  playPotion: function () { this.tone(523, 0.09, 'triangle', 0.09); this.tone(659, 0.1, 'triangle', 0.09, 0, 0.08); this.tone(784, 0.14, 'triangle', 0.09, 0, 0.16); },
+  playCorrect: function () { this.tone(587, 0.09, 'square', 0.07); this.tone(880, 0.16, 'square', 0.08, 0, 0.08); },
+  playWrong: function () { this.tone(220, 0.14, 'sawtooth', 0.09, 130); },
+  playHurt: function () { this.tone(170, 0.15, 'sawtooth', 0.1, 75); },
+  playBossSpawn: function () {
+    this.tone(147, 0.2, 'sawtooth', 0.1);
+    this.tone(196, 0.2, 'sawtooth', 0.1, 0, 0.18);
+    this.tone(294, 0.35, 'square', 0.1, 0, 0.36);
+  },
+  playWin: function () {
+    [523,659,784,1047].forEach(function (f, i) { ArenaAudio.tone(f, 0.18, 'square', 0.08, 0, i * 0.11); });
+  },
+  playLose: function () {
+    [330,294,262,196].forEach(function (f, i) { ArenaAudio.tone(f, 0.22, 'sawtooth', 0.08, 0, i * 0.15); });
+  }
+};
 
 /* ---------- 地圖：廟埕競技場 15x13 ---------- */
 /* # 石牆  C 木箱  g 草地  . 地面  S 出生點  * 知識水晶  B Boss廣場 */
@@ -251,6 +355,8 @@ function spawnBoss(sim) {
     progress:0, progressNeeded:BOSS_PROGRESS_NEEDED, hp:BOSS_PROGRESS_NEEDED*100, maxHp:BOSS_PROGRESS_NEEDED*100};
   sim.bossSpawned = true;
   sim.log.push('👑 '+d.name+'登場！先答對 2 題打破護盾，團隊答對約 24 題擊敗它！');
+  ArenaAudio.playBossSpawn();
+  ArenaAudio.setBgmMode('boss');
 }
 function startBattle(sim, player, kind, target) {
   if (sim.battles[player.pid] || player.state!=='alive') return;
@@ -272,6 +378,7 @@ function damagePlayer(sim, p, dmg, source) {
   if (sim.now<p.shieldUntil && source!=='battle') { p.shieldUntil=0; sim.log.push('🛡️ '+p.profile.name+' 的護盾擋下攻擊'); return; }
   p.hp = Math.max(0, p.hp - dmg);
   p.invulnUntil = sim.now+1200;
+  if (App.me && p.pid === App.me.pid && source !== 'battle') ArenaAudio.playHurt();
   if (p.hp<=0) { p.state='dead'; p.deadAt=sim.now; p.respawnAt=sim.now+RESPAWN_MS; p.deaths++; delete sim.battles[p.pid]; sim.log.push('💫 '+p.profile.name+' 倒下了！10 秒後在出生點復活'); }
 }
 function damageMonster(sim, player, mon, dmg) {
@@ -299,9 +406,12 @@ function resolveBattle(sim, player, b, answerText, elapsedMs) {
   var correct = q ? isCorrectAnswer(q, answerText) : false;
   player.contrib.answered++;
   /* 連續答錯計數：答對重置；連續第 3 次答錯起鎖定答題 5 秒（逾時未答亦計入連續答錯） */
-  if (correct) { player.contrib.correct++; player.wrongStreak = 0; }
-  else {
+  if (correct) {
+    player.contrib.correct++; player.wrongStreak = 0;
+    if (App.me && player.pid === App.me.pid) ArenaAudio.playCorrect();
+  } else {
     player.wrongStreak++; player.wrongStreakMax = Math.max(player.wrongStreakMax, player.wrongStreak);
+    if (App.me && player.pid === App.me.pid) ArenaAudio.playWrong();
     if (q) player.wrongQ.push({qid:q.id, stem:q.stem, correct:correctOptionText(q), explanation:q.explanation||''});
     if (player.wrongStreak >= 3) { player.answerLockUntil = sim.now + ANSWER_LOCK_MS; sim.log.push('🔒 '+player.profile.name+' 連續答錯 '+player.wrongStreak+' 次，答題鎖定 5 秒'); }
   }
@@ -341,20 +451,108 @@ function resolveBattle(sim, player, b, answerText, elapsedMs) {
 function playerAttack(sim, p) {
   if (p.state!=='alive' || sim.battles[p.pid] || sim.now<p.atkCd) return;
   p.atkCd = sim.now+450; p.revealUntil = sim.now+2000;
-  var tiles = attackTiles(p.profile, p.x, p.y, p.dir);
+  if (App.me && p.pid === App.me.pid) ArenaAudio.playSlash();
+  var gx = Math.round(p.x), gy = Math.round(p.y);
+  var tiles = attackTiles(p.profile, gx, gy, p.dir);
   var ws = weaponShape(p.profile);
+  var dVec = {up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]}[p.dir] || [0,1];
+  var slashX = p.x + dVec[0] * 0.85, slashY = p.y + dVec[1] * 0.85;
   // Boss 優先
-  if (sim.boss && tiles.some(function(t){return Math.abs(t.x-sim.boss.x)<=1&&Math.abs(t.y-sim.boss.y)<=1;})) {
+  if (sim.boss && (tiles.some(function(t){return Math.abs(t.x-sim.boss.x)<=1&&Math.abs(t.y-sim.boss.y)<=1;}) || Math.hypot(slashX-sim.boss.x, slashY-sim.boss.y)<=1.65)) {
     startBattle(sim, p, sim.boss.shielded?'shield':'boss', sim.boss); return;
   }
+  // 小怪（格點或浮點近戰距離）
   for (var i=0;i<tiles.length;i++) {
     var mon = occupiedByMonster(sim, tiles[i].x, tiles[i].y);
     if (mon) { startBattle(sim, p, 'monster', mon); return; }
   }
+  for (var mIdx=0; mIdx<sim.monsters.length; mIdx++) {
+    var mObj = sim.monsters[mIdx];
+    var mHitR = ws.shape==='ring' ? 1.55 : 1.05;
+    var mRefX = ws.shape==='ring' ? p.x : slashX, mRefY = ws.shape==='ring' ? p.y : slashY;
+    if (Math.hypot(mObj.x - mRefX, mObj.y - mRefY) <= mHitR) { startBattle(sim, p, 'monster', mObj); return; }
+  }
+  // 木箱
   for (var j=0;j<tiles.length;j++) {
     var key = tiles[j].x+','+tiles[j].y;
-    if (sim.crates[key]) { delete sim.crates[key]; p.contrib.crates++; maybeDrop(sim, tiles[j].x, tiles[j].y, false); if (ws.shape!=='ray') return; }
+    if (sim.crates[key]) {
+      delete sim.crates[key]; p.contrib.crates++; maybeDrop(sim, tiles[j].x, tiles[j].y, false);
+      if (App.me && p.pid === App.me.pid) ArenaAudio.playCrate();
+      if (ws.shape!=='ray') return;
+    }
   }
+  var cKeys = Object.keys(sim.crates);
+  for (var ck=0; ck<cKeys.length; ck++) {
+    var cp = cKeys[ck].split(',');
+    if (Math.hypot(+cp[0] - slashX, +cp[1] - slashY) <= 0.85) {
+      delete sim.crates[cKeys[ck]]; p.contrib.crates++; maybeDrop(sim, +cp[0], +cp[1], false);
+      if (App.me && p.pid === App.me.pid) ArenaAudio.playCrate();
+      if (ws.shape!=='ray') return;
+    }
+  }
+}
+function canStandAt(sim, nx, ny) {
+  var r = PLAYER_RADIUS;
+  var corners = [[nx - r, ny - r], [nx + r, ny - r], [nx - r, ny + r], [nx + r, ny + r]];
+  for (var i = 0; i < corners.length; i++) {
+    if (!passable(sim, Math.round(corners[i][0]), Math.round(corners[i][1]))) return false;
+  }
+  if (sim.boss && Math.hypot(nx - sim.boss.x, ny - sim.boss.y) < 0.82) return false;
+  return true;
+}
+function checkTileInteractions(sim, p) {
+  sim.drops = sim.drops.filter(function(dr){
+    if (Math.hypot(p.x - dr.x, p.y - dr.y) < 0.72) {
+      if (dr.kind==='heal') p.hp=Math.min(p.maxHp,p.hp+30);
+      else if (dr.kind==='shield') p.shieldUntil=sim.now+15000;
+      else if (dr.kind==='speed') p.speedUntil=sim.now+10000;
+      else if (dr.kind==='coin') p.contrib.coins+=10;
+      if (App.me && p.pid === App.me.pid) ArenaAudio.playPickup();
+      return false;
+    } return true;
+  });
+  sim.crystals.forEach(function(c){
+    if (Math.hypot(p.x - c.x, p.y - c.y) < 0.65 && sim.now>=c.readyAt && !sim.battles[p.pid]) startBattle(sim,p,'crystal',c);
+  });
+  for (var i=0; i<sim.monsters.length; i++) {
+    var mon = sim.monsters[i];
+    if (Math.hypot(p.x - mon.x, p.y - mon.y) < 0.68 && sim.now>=p.battleCdUntil && !sim.battles[p.pid]) {
+      startBattle(sim,p,'monster',mon); break;
+    }
+  }
+}
+function playerMoveContinuous(sim, p, vx, vy, dt) {
+  if (p.state!=='alive' || sim.battles[p.pid]) return;
+  var len = Math.hypot(vx, vy);
+  if (len < 0.01) return;
+  var nxDir = vx / len, nyDir = vy / len;
+  p.dir = Math.abs(nxDir) >= Math.abs(nyDir) ? (nxDir >= 0 ? 'right' : 'left') : (nyDir >= 0 ? 'down' : 'up');
+  var speed = sim.now < p.speedUntil ? PLAYER_BOOST_SPEED : PLAYER_SPEED;
+  var step = speed * ((dt || 16) / 1000);
+
+  if (Math.abs(nxDir) > 0.01) {
+    var tryX = p.x + nxDir * step;
+    if (canStandAt(sim, tryX, p.y)) { p.x = tryX; }
+    else {
+      var snapY = Math.round(p.y);
+      if (Math.abs(snapY - p.y) > 0.04) {
+        var slideY = p.y + Math.sign(snapY - p.y) * Math.min(0.08, Math.abs(snapY - p.y));
+        if (canStandAt(sim, tryX, slideY)) { p.x = tryX; p.y = slideY; }
+      }
+    }
+  }
+  if (Math.abs(nyDir) > 0.01) {
+    var tryY = p.y + nyDir * step;
+    if (canStandAt(sim, p.x, tryY)) { p.y = tryY; }
+    else {
+      var snapX = Math.round(p.x);
+      if (Math.abs(snapX - p.x) > 0.04) {
+        var slideX = p.x + Math.sign(snapX - p.x) * Math.min(0.08, Math.abs(snapX - p.x));
+        if (canStandAt(sim, slideX, tryY)) { p.x = slideX; p.y = tryY; }
+      }
+    }
+  }
+  checkTileInteractions(sim, p);
 }
 function playerMove(sim, p, dir) {
   if (p.state!=='alive' || sim.battles[p.pid]) return;
@@ -362,29 +560,16 @@ function playerMove(sim, p, dir) {
   var stepMs = sim.now<p.speedUntil ? 100 : 150;
   if (sim.now<p.moveCd) return;
   var d = {up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]}[dir];
-  var nx=p.x+d[0], ny=p.y+d[1];
+  var nx=Math.round(p.x)+d[0], ny=Math.round(p.y)+d[1];
   if (!passable(sim,nx,ny)) return;
   if (sim.boss && Math.abs(nx-sim.boss.x)<=0 && Math.abs(ny-sim.boss.y)<=0) return;
   p.x=nx; p.y=ny; p.moveCd = sim.now+stepMs;
-  // 補給
-  sim.drops = sim.drops.filter(function(dr){
-    if (dr.x===nx&&dr.y===ny) {
-      if (dr.kind==='heal') p.hp=Math.min(p.maxHp,p.hp+30);
-      else if (dr.kind==='shield') p.shieldUntil=sim.now+15000;
-      else if (dr.kind==='speed') p.speedUntil=sim.now+10000;
-      else if (dr.kind==='coin') p.contrib.coins+=10;
-      return false;
-    } return true;
-  });
-  // 水晶
-  sim.crystals.forEach(function(c){ if(c.x===nx&&c.y===ny&&sim.now>=c.readyAt&&!sim.battles[p.pid]) startBattle(sim,p,'crystal',c); });
-  // 小怪接觸
-  var mon = occupiedByMonster(sim,nx,ny);
-  if (mon && sim.now>=p.battleCdUntil) startBattle(sim,p,'monster',mon);
+  checkTileInteractions(sim, p);
 }
 function usePotion(sim, p) {
   if (p.state!=='alive'||p.potions<=0) return;
   p.potions--; p.hp=Math.min(p.maxHp,p.hp+40);
+  if (App.me && p.pid === App.me.pid) ArenaAudio.playPotion();
 }
 function aiStep(sim, p) {
   if (p.state!=='alive') return; /* 死亡等待復活期間 AI 不行動 */
@@ -457,7 +642,7 @@ function projectileStep(sim, dt) {
     var tx=Math.round(pr.x), ty=Math.round(pr.y);
     if (tileAt(tx,ty)==='#'||sim.crates[tx+','+ty]) return false;
     var hit=null;
-    alivePlayers(sim).forEach(function(p){ if(p.x===tx&&p.y===ty) hit=p; });
+    alivePlayers(sim).forEach(function(p){ if(Math.hypot(p.x-pr.x, p.y-pr.y)<0.62) hit=p; });
     if (hit) { damagePlayer(sim,hit, (hit.profile.skills.indexOf('patrol_guard')>=0?Math.round(BOSS_PROJ_DMG*0.7):BOSS_PROJ_DMG),'proj'); return false; }
     return true;
   });
@@ -471,7 +656,7 @@ function monsterStep(sim, dt) {
     var dx=t.x-m.x, dy=t.y-m.y;
     var nx=m.x+(Math.abs(dx)>=Math.abs(dy)?Math.sign(dx):0), ny=m.y+(Math.abs(dx)>=Math.abs(dy)?0:Math.sign(dy));
     if (passable(sim,nx,ny)&&!occupiedByMonster(sim,nx,ny)) { m.x=nx; m.y=ny; }
-    ps.forEach(function(p){ if(p.x===m.x&&p.y===m.y&&sim.now>=p.battleCdUntil&&!sim.battles[p.pid]) startBattle(sim,p,'monster',m); });
+    ps.forEach(function(p){ if(Math.hypot(p.x-m.x, p.y-m.y)<0.68&&sim.now>=p.battleCdUntil&&!sim.battles[p.pid]) startBattle(sim,p,'monster',m); });
   });
 }
 function simTick(sim, inputs, dt) {
@@ -491,7 +676,11 @@ function simTick(sim, inputs, dt) {
     if (p.ai) aiStep(sim,p);
     else {
       var inp=inputs[p.pid]||{};
-      if (inp.dir) playerMove(sim,p,inp.dir);
+      if (inp.vx || inp.vy) playerMoveContinuous(sim, p, inp.vx, inp.vy, dt);
+      else if (inp.dir) {
+        var dm = {up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]}[inp.dir];
+        if (dm) playerMoveContinuous(sim, p, dm[0], dm[1], dt);
+      }
       if (inp.atk && inp.atk!==p._lastAtk) { p._lastAtk=inp.atk; playerAttack(sim,p); }
       if (inp.potion && inp.potion!==p._lastPotion) { p._lastPotion=inp.potion; usePotion(sim,p); }
       if (inp.answer && sim.battles[p.pid] && inp.answer.battleId===sim.battles[p.pid].id) {
@@ -572,13 +761,34 @@ function startLocalMatch(profiles) {
   App.sim=createSim(App.settings, profiles);
   App.snap=snapshot(App.sim);
   clearInterval(App.tickTimer);
-  App.tickTimer=setInterval(function(){
-    simTick(App.sim, App.inputs, TICK_MS);
-    App.snap=snapshot(App.sim);
-    render();
-    if (App.sim.phase==='done'){ clearInterval(App.tickTimer); onMatchDone(App.sim.result); }
-  }, TICK_MS);
+  if (App.localRafId && typeof window!=='undefined' && typeof window.cancelAnimationFrame==='function') {
+    window.cancelAnimationFrame(App.localRafId); App.localRafId=0;
+  }
   showScreen('game');
+  ArenaAudio.startBgm('normal');
+  if (typeof window!=='undefined' && typeof window.requestAnimationFrame==='function') {
+    var lastTs=0, lastHudAt=0;
+    function localFrame(ts) {
+      if (!App.sim || App.mode!=='local') { App.localRafId=0; return; }
+      var dt = lastTs ? Math.min(50, Math.max(8, ts - lastTs)) : 16;
+      lastTs = ts;
+      simTick(App.sim, App.inputs, dt);
+      App.snap=snapshot(App.sim);
+      renderCanvas(dt/1000);
+      renderBattle(App.snap);
+      if (ts - lastHudAt > 120 || App.sim.phase==='done') { lastHudAt=ts; renderHud(App.snap); }
+      if (App.sim.phase==='done') { App.localRafId=0; onMatchDone(App.sim.result); return; }
+      App.localRafId = window.requestAnimationFrame(localFrame);
+    }
+    App.localRafId = window.requestAnimationFrame(localFrame);
+  } else {
+    App.tickTimer=setInterval(function(){
+      simTick(App.sim, App.inputs, TICK_MS);
+      App.snap=snapshot(App.sim);
+      render();
+      if (App.sim.phase==='done'){ clearInterval(App.tickTimer); onMatchDone(App.sim.result); }
+    }, TICK_MS);
+  }
 }
 /* Firebase 模式 */
 function fbCreateRoom() {
@@ -949,7 +1159,10 @@ function renderBattle(snap) {
 }
 function toast(msg){ var t=$('toast'); if(t){ t.textContent=msg; t.classList.remove('hidden'); setTimeout(function(){t.classList.add('hidden');},2600); } }
 function showScreen(name){
-  if (name !== 'game') stopRenderLoop();
+  if (name !== 'game') {
+    stopRenderLoop();
+    ArenaAudio.stopBgm();
+  }
   var eb=$('endBtn'); if(eb) eb.classList.toggle('hidden', name!=='game');
   ['login','menu','lobby','game','result','teacher'].forEach(function(s){ var el=$('screen-'+s); if(el) el.classList.toggle('hidden', s!==name); });
 }
@@ -962,6 +1175,8 @@ function renderLobby(v) {
   $('lobbySettings').textContent='題目：'+(SCOPE_LABEL[App.settings.scope]||'')+'｜讓分：'+(App.settings.handicap?('開 +'+App.settings.handicapPct+'%'):'關');
 }
 function onMatchDone(result) {
+  ArenaAudio.stopBgm();
+  if (result && result.win) ArenaAudio.playWin(); else ArenaAudio.playLose();
   showScreen('result');
   var mine=result.players.filter(function(p){return p.pid===(App.me&&App.me.pid);})[0];
   $('resultTitle').textContent=(result.win?'🏆 討伐成功！':'⏰ 討伐失敗，下次再來！')+'（本局 Boss：'+(result.bossName||'')+'）';
@@ -1054,44 +1269,84 @@ function bindUi() {
   $('rematchBtn').addEventListener('click', function(){ rematch(); });
   $('dissolveBtn').addEventListener('click', function(){ dissolveRoom(); });
   var _lv=$('lobbyLeaveBtn'); if(_lv) _lv.addEventListener('click', function(){ if(App.isHost) dissolveRoom(); else leaveRoom(); });
-  // 鍵盤
-  var keyDir={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',w:'up',s:'down',a:'left',d:'right'};
+  // 鍵盤（支援多鍵同時按住，放開單鍵不會誤停）
+  var keysDown={};
+  var keyDir={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0],w:[0,-1],W:[0,-1],s:[0,1],S:[0,1],a:[-1,0],A:[-1,0],d:[1,0],D:[1,0]};
+  function flushKeyMove(){
+    var vx=0, vy=0;
+    Object.keys(keysDown).forEach(function(k){ if(keysDown[k]&&keyDir[k]){ vx+=keyDir[k][0]; vy+=keyDir[k][1]; } });
+    var len=Math.hypot(vx,vy);
+    if (len>0.01){
+      vx/=len; vy/=len;
+      var dir=Math.abs(vx)>=Math.abs(vy)?(vx>=0?'right':'left'):(vy>=0?'down':'up');
+      sendInput({vx:vx, vy:vy, dir:dir});
+    } else {
+      sendInput({vx:0, vy:0, dir:null});
+    }
+  }
   document.addEventListener('keydown', function(e){
+    ArenaAudio.unlock();
     if ($('screen-game').classList.contains('hidden')) return;
-    if (keyDir[e.key]){ sendInput({dir:keyDir[e.key]}); e.preventDefault(); }
+    if (keyDir[e.key]){
+      if (!keysDown[e.key]){ keysDown[e.key]=true; flushKeyMove(); }
+      e.preventDefault();
+    }
     if (e.key===' '||e.key==='j'||e.key==='J'){ sendInput({atk:Date.now()}); e.preventDefault(); }
     if (e.key==='k'||e.key==='K'||e.key==='b'||e.key==='B'){ sendInput({potion:Date.now()}); }
   });
-  document.addEventListener('keyup', function(e){ if(keyDir[e.key]) sendInput({dir:null}); });
-  // 主線同款 Switch 類比搖桿
+  document.addEventListener('keyup', function(e){
+    if (keyDir[e.key]){ delete keysDown[e.key]; flushKeyMove(); }
+  });
+  window.addEventListener('blur', function(){ keysDown={}; sendInput({vx:0, vy:0, dir:null}); });
+  // 主線同款 Switch 360° 類比搖桿
   var analogBase=$('analogBase'), analogKnob=$('analogKnob');
   var dirEls={ up:$('analogDirUp'), down:$('analogDirDown'), left:$('analogDirLeft'), right:$('analogDirRight') };
   if (analogBase && analogKnob) {
-    var analogPid=null, lastDir=null;
-    function setKnob(dx,dy,dir){
+    var analogPid=null, lastVx=0, lastVy=0;
+    function setKnob(dx,dy,vx,vy,dir){
       analogKnob.style.transform='translate('+dx.toFixed(1)+'px,'+dy.toFixed(1)+'px)';
       Object.keys(dirEls).forEach(function(k){ if(dirEls[k]) dirEls[k].classList.toggle('is-active', k===dir); });
-      if (dir!==lastDir){ lastDir=dir; sendInput({dir:dir}); }
+      if (Math.abs(vx-lastVx)>0.05 || Math.abs(vy-lastVy)>0.05){
+        lastVx=vx; lastVy=vy;
+        sendInput({vx:vx, vy:vy, dir:dir});
+      }
     }
     function handleAnalogMove(cx,cy){
       var r=analogBase.getBoundingClientRect();
       var dx=cx-(r.left+r.width/2), dy=cy-(r.top+r.height/2);
       var maxR=Math.max(18, r.width*0.33), dist=Math.hypot(dx,dy);
       var s=dist>maxR?maxR/dist:1;
-      var dir=null;
-      if (dist>=12) dir=Math.abs(dx)>=Math.abs(dy)?(dx>=0?'right':'left'):(dy>=0?'down':'up');
-      setKnob(dx*s, dy*s, dir);
+      var vx=0, vy=0, dir=null;
+      if (dist>=10){
+        vx=dx/dist; vy=dy/dist;
+        dir=Math.abs(vx)>=Math.abs(vy)?(vx>=0?'right':'left'):(vy>=0?'down':'up');
+      }
+      setKnob(dx*s, dy*s, vx, vy, dir);
     }
     analogBase.addEventListener('pointerdown', function(ev){
-      ev.preventDefault(); analogPid=ev.pointerId;
+      ev.preventDefault(); ArenaAudio.unlock(); analogPid=ev.pointerId;
       try{ analogBase.setPointerCapture(ev.pointerId); }catch(_e){}
       handleAnalogMove(ev.clientX, ev.clientY);
     });
     analogBase.addEventListener('pointermove', function(ev){ if(analogPid===ev.pointerId) handleAnalogMove(ev.clientX, ev.clientY); });
-    function endAnalog(ev){ if(analogPid!==ev.pointerId) return; analogPid=null; setKnob(0,0,null); }
+    function endAnalog(ev){ if(analogPid!==ev.pointerId) return; analogPid=null; setKnob(0,0,0,0,null); }
     analogBase.addEventListener('pointerup', endAnalog);
     analogBase.addEventListener('pointercancel', endAnalog);
   }
+  var _bgmBtn=$('arenaBgmBtn');
+  if (_bgmBtn) _bgmBtn.addEventListener('click', function(){
+    ArenaAudio.unlock();
+    ArenaAudio.bgmEnabled = !ArenaAudio.bgmEnabled;
+    _bgmBtn.textContent = ArenaAudio.bgmEnabled ? '🎵 配樂開' : '🔇 配樂關';
+    if (ArenaAudio.bgmEnabled && !$('screen-game').classList.contains('hidden')) ArenaAudio.startBgm(ArenaAudio.bgmMode);
+    else ArenaAudio.stopBgm();
+  });
+  var _sfxBtn=$('arenaSfxBtn');
+  if (_sfxBtn) _sfxBtn.addEventListener('click', function(){
+    ArenaAudio.unlock();
+    ArenaAudio.sfxEnabled = !ArenaAudio.sfxEnabled;
+    _sfxBtn.textContent = ArenaAudio.sfxEnabled ? '🔊 音效開' : '🔇 音效關';
+  });
   // 觸控搖桿（相容舊版方向按鈕）
   document.querySelectorAll('[data-dir]').forEach(function(b){
     b.addEventListener('touchstart', function(e){ e.preventDefault(); sendInput({dir:b.dataset.dir}); }, {passive:false});
@@ -1099,8 +1354,8 @@ function bindUi() {
     b.addEventListener('touchend', function(){ sendInput({dir:null}); });
     b.addEventListener('mouseup', function(){ sendInput({dir:null}); });
   });
-  $('btnA').addEventListener('click', function(){ sendInput({atk:Date.now()}); });
-  $('btnB').addEventListener('click', function(){ sendInput({potion:Date.now()}); });
+  $('btnA').addEventListener('click', function(){ ArenaAudio.unlock(); sendInput({atk:Date.now()}); });
+  $('btnB').addEventListener('click', function(){ ArenaAudio.unlock(); sendInput({potion:Date.now()}); });
 }
 /* ---------- 啟動 ---------- */
 document.addEventListener('DOMContentLoaded', function(){
