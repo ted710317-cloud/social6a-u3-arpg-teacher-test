@@ -794,41 +794,66 @@ function renderCanvas(dtSec) {
   if (!ctx) return;
   var alpha = Math.min(1, (dtSec || 0.016) * 18);
   var nowMs = Date.now();
-  var A=window.U3_ART||{}; var tiles=(A.TILESETS||{}).zone_4_1_customs||{};
+  var A=window.U3_ART||{};
   ctx.clearRect(0,0,cv.width,cv.height);
   for (var y=0;y<ROWS;y++) for (var x=0;x<COLS;x++) {
     var px=x*TILE, py=y*TILE, t=tileAt(x,y);
-    var ground=tiles['ground_'+((x+y)%3)]||tiles.ground_0;
-    if(!drawImg(ctx,ground,px,py,TILE,TILE)) { ctx.fillStyle=(x+y)%2?'#8a6d4b':'#96795a'; ctx.fillRect(px,py,TILE,TILE); }
-    if (t==='#') { if(!drawImg(ctx,tiles.wall_face,px,py,TILE,TILE)){ ctx.fillStyle='#5b5b66'; ctx.fillRect(px+2,py+2,TILE-4,TILE-4);} }
-    if (t==='g') { ctx.fillStyle='rgba(60,140,60,0.55)'; ctx.fillRect(px+3,py+3,TILE-6,TILE-6); }
+    if (t==='#') {
+      ctx.fillStyle='#111827'; ctx.fillRect(px,py,TILE,TILE);
+      ctx.fillStyle='#1E293B'; ctx.fillRect(px+2,py+2,TILE-4,TILE-6);
+      ctx.fillStyle='#475569'; ctx.fillRect(px+2,py+2,TILE-4,3);
+    } else {
+      ctx.fillStyle=(x+y)%2?'#2B3445':'#313B4F'; ctx.fillRect(px,py,TILE,TILE);
+      ctx.strokeStyle='rgba(15,23,42,0.35)'; ctx.lineWidth=1; ctx.strokeRect(px+0.5,py+0.5,TILE-1,TILE-1);
+    }
+    if (t==='g') {
+      ctx.fillStyle='rgba(16,185,129,0.30)'; ctx.fillRect(px+3,py+3,TILE-6,TILE-6);
+      ctx.strokeStyle='#34D399'; ctx.lineWidth=1.5; ctx.strokeRect(px+3,py+3,TILE-6,TILE-6);
+      ctx.fillStyle='rgba(52,211,153,0.45)';
+      ctx.beginPath(); ctx.arc(px+14,py+18,4,0,7); ctx.arc(px+30,py+26,4,0,7); ctx.arc(px+22,py+34,3.5,0,7); ctx.fill();
+    }
   }
+  // 廟埕中庭淡金圓陣
+  var acx=COLS*TILE/2, acy=ROWS*TILE/2;
+  ctx.save();
+  ctx.strokeStyle='rgba(250,204,21,0.22)'; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.arc(acx,acy,TILE*3.1,0,Math.PI*2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(acx,acy,TILE*1.4,0,Math.PI*2); ctx.stroke();
+  ctx.restore();
   snap.crates.forEach(function(k){ var p=k.split(','); var px=+p[0]*TILE, py=+p[1]*TILE; if(!drawImg(ctx,(A.PROP_SPRITES||{}).crate,px+4,py+6,TILE-8,TILE-8)){ ctx.fillStyle='#a9743c'; ctx.fillRect(px+6,py+8,TILE-12,TILE-12); ctx.strokeStyle='#6e451c'; ctx.strokeRect(px+6,py+8,TILE-12,TILE-12);} });
   snap.crystals.forEach(function(c){ if(!c.ready) return; var px=c.x*TILE+TILE/2, py=c.y*TILE+TILE/2; ctx.fillStyle='#7dd3fc'; ctx.beginPath(); ctx.moveTo(px,py-14); ctx.lineTo(px+10,py); ctx.lineTo(px,py+14); ctx.lineTo(px-10,py); ctx.closePath(); ctx.fill(); ctx.strokeStyle='#e0f2fe'; ctx.stroke(); });
   snap.drops.forEach(function(d){ var px=d.x*TILE+TILE/2, py=d.y*TILE+TILE/2; ctx.font='20px sans-serif'; ctx.textAlign='center'; ctx.fillText({heal:'❤️',shield:'🛡️',speed:'👟',coin:'🪙'}[d.kind]||'✨',px,py+7); });
-  // 小怪（1.2 倍 + 平滑插值）
+  // 小怪（1.2 倍 + 平滑插值 + 陰影）
   snap.monsters.forEach(function(m){
     var vm = visState.monsters[m.id] = lerpEntity(visState.monsters[m.id], m.x, m.y, alpha);
     var s=Math.round(TILE*1.2), px=vm.x*TILE+TILE/2-s/2, py=vm.y*TILE+TILE-s+4;
+    drawShadow(ctx, vm.x*TILE+TILE/2, vm.y*TILE+TILE-4, 16, 6);
     if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[m.defId],px,py,s,s)){ ctx.fillStyle='#7c3aed'; ctx.beginPath(); ctx.arc(vm.x*TILE+24,vm.y*TILE+24,16,0,7); ctx.fill(); }
     hpBar(ctx,vm.x*TILE+6,vm.y*TILE+2,TILE-12,m.hp/m.maxHp,'#a78bfa');
   });
-  // Boss（1.9 倍 + 平滑插值）
+  // Boss（1.9 倍 + 平滑插值 + 陰影）
   if (snap.boss) {
     var b=snap.boss;
     visState.boss = lerpEntity(visState.boss, b.x, b.y, alpha);
     var vb=visState.boss, bs=Math.round(TILE*1.9), bx=vb.x*TILE+TILE/2-bs/2, by=vb.y*TILE+TILE-bs+6;
+    drawShadow(ctx, vb.x*TILE+TILE/2, vb.y*TILE+TILE-2, 26, 9);
     if (b.shielded){ ctx.strokeStyle='rgba(96,165,250,0.9)'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(vb.x*TILE+24,vb.y*TILE+24,bs/2+4,0,7); ctx.stroke(); }
     if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[b.defId],bx,by,bs,bs)){ ctx.fillStyle='#991b1b'; ctx.beginPath(); ctx.arc(vb.x*TILE+24,vb.y*TILE+24,30,0,7); ctx.fill(); }
     hpBar(ctx,vb.x*TILE-10,vb.y*TILE-14,TILE+20,b.hp/b.maxHp,'#ef4444');
-    ctx.fillStyle='#fff'; ctx.font='bold 12px sans-serif'; ctx.textAlign='center'; ctx.fillText(b.name+(b.shielded?'（護盾 '+snap.shieldBreaks+'/2）':'（進度 '+(b.progress||0).toFixed(1)+'/'+(b.progressNeeded||24)+'）'), vb.x*TILE+24, vb.y*TILE-18);
+    drawPillLabel(ctx, b.name+(b.shielded?'（護盾 '+snap.shieldBreaks+'/2）':'（進度 '+(b.progress||0).toFixed(1)+'/'+(b.progressNeeded||24)+'）'), vb.x*TILE+24, vb.y*TILE-25, 'bold 12px sans-serif', '#FEF08A');
   }
-  snap.projectiles.forEach(function(pr){ ctx.fillStyle='#fb923c'; ctx.beginPath(); ctx.arc(pr.x*TILE+24,pr.y*TILE+24,7,0,7); ctx.fill(); });
-  // 玩家（平滑插值 + 移動律動）
+  snap.projectiles.forEach(function(pr){
+    var prx=pr.x*TILE+24, pry=pr.y*TILE+24;
+    ctx.fillStyle='rgba(249,115,22,0.45)'; ctx.beginPath(); ctx.arc(prx,pry,11,0,7); ctx.fill();
+    ctx.fillStyle='#F97316'; ctx.beginPath(); ctx.arc(prx,pry,7,0,7); ctx.fill();
+    ctx.fillStyle='#FEF08A'; ctx.beginPath(); ctx.arc(prx,pry,3.5,0,7); ctx.fill();
+  });
+  // 玩家（平滑插值 + 移動律動 + 陰影）
   snap.players.forEach(function(p){
     var vp = visState.players[p.pid] = lerpEntity(visState.players[p.pid], p.x, p.y, alpha);
     var bob = vp.moving ? Math.sin(nowMs / 65) * 2.2 : 0;
     var px=vp.x*TILE, py=vp.y*TILE+bob;
+    drawShadow(ctx, vp.x*TILE+TILE/2, vp.y*TILE+TILE-4, 15, 5.5);
     ctx.save(); if(p.hidden) ctx.globalAlpha=0.45; if(p.state!=='alive') ctx.globalAlpha=0.5;
     var spr=heroSprite(p.profile,p.dir);
     if(!drawImg(ctx,spr,px+2,py-8,TILE-4,TILE+8,p.dir==='left')){ ctx.fillStyle=['#2563eb','#dc2626','#16a34a','#d97706'][p.idx]; ctx.beginPath(); ctx.arc(px+24,py+24,16,0,7); ctx.fill(); }
@@ -841,9 +866,23 @@ function renderCanvas(dtSec) {
     });
     ctx.restore();
     hpBar(ctx,px+4,py-14,TILE-8,p.hp/p.maxHp, p.pid===(App.me&&App.me.pid)?'#22c55e':'#facc15');
-    ctx.fillStyle='#fff'; ctx.font='11px sans-serif'; ctx.textAlign='center';
-    ctx.fillText((p.ai?'🤖':'')+p.profile.name+(p.state==='dead'?' 💫'+(p.respawnLeft||0)+'秒後復活':(p.lockLeft>0?' 🔒'+p.lockLeft+'秒':'')), px+24, py-18);
+    drawPillLabel(ctx, (p.ai?'🤖':'')+p.profile.name+(p.state==='dead'?' 💫'+(p.respawnLeft||0)+'秒後復活':(p.lockLeft>0?' 🔒'+p.lockLeft+'秒':'')), px+24, py-24, 'bold 11px sans-serif', p.pid===(App.me&&App.me.pid)?'#86EFAC':'#F8FAFC');
   });
+}
+function drawShadow(ctx,cx,cy,rx,ry){
+  ctx.save(); ctx.fillStyle='rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.ellipse(cx,cy,rx,ry,0,0,Math.PI*2); ctx.fill(); ctx.restore();
+}
+function drawPillLabel(ctx,text,cx,cy,font,color){
+  ctx.save(); ctx.font=font; ctx.textAlign='center'; ctx.textBaseline='middle';
+  var tw=Math.ceil(ctx.measureText(text).width)+10, th=16;
+  ctx.fillStyle='rgba(15,23,42,0.82)';
+  ctx.beginPath();
+  if (typeof ctx.roundRect==='function') ctx.roundRect(cx-tw/2,cy-th/2,tw,th,6);
+  else ctx.rect(cx-tw/2,cy-th/2,tw,th);
+  ctx.fill();
+  ctx.fillStyle=color||'#fff'; ctx.fillText(text,cx,cy+0.5);
+  ctx.restore();
 }
 function hpBar(ctx,x,y,w,ratio,color){ ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(x,y,w,6); ctx.fillStyle=color; ctx.fillRect(x,y,Math.max(0,w*clamp(ratio,0,1)),6); }
 function renderHud(snap) {
