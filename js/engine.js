@@ -6588,7 +6588,10 @@
     clearOpeningVideoUnlock();
     state.openingVideoOpen = false;
     state.activeVideoKind = 'intro';
-    if (skipBtn) skipBtn.textContent = '⏭️ 略過動畫';
+    if (skipBtn) {
+      skipBtn.classList.remove('hidden');
+      skipBtn.textContent = '⏭️ 略過動畫';
+    }
     if (video) {
       try { video.pause(); video.currentTime = 0; } catch (_e) {}
       if (wasEnding) {
@@ -6598,8 +6601,9 @@
     if (ov) ov.classList.add('hidden');
     blurActiveControl();
     if (wasEnding) {
-      AudioEngine.startBgm();
-      openFinalEndingDialog();
+      saveProgress(true);
+      returnToSlotHome();
+      showToast('🏆 恭喜通關！獲得稱號「知識守護者」與【回歸之鑰・智慧冠冕】！');
     }
   }
 
@@ -6612,7 +6616,10 @@
 
     clearOpeningVideoUnlock();
     state.activeVideoKind = kind || 'intro';
-    if (skipBtn) skipBtn.textContent = skipLabel || '⏭️ 略過動畫';
+    if (skipBtn) {
+      skipBtn.classList.toggle('hidden', state.activeVideoKind === 'ending');
+      skipBtn.textContent = skipLabel || '⏭️ 略過動畫';
+    }
     if (videoSrc && video.getAttribute('src') !== videoSrc) {
       video.setAttribute('src', videoSrc);
       try { video.load(); } catch (_e0) {}
@@ -7060,7 +7067,7 @@
       if (state.openingVideoOpen) {
         if (!ev.repeat && (ev.code === 'Escape' || ev.code === 'Enter' || ev.key === 'Escape' || ev.key === 'Enter')) {
           ev.preventDefault();
-          closeOpeningVideo();
+          if (state.activeVideoKind !== 'ending') closeOpeningVideo();
         }
         return;
       }
@@ -7351,7 +7358,7 @@
       else if ((id === 'returnHomeTopBtn' || id === 'returnHomeCodexBtn') && state.started) returnToSlotHome();
       else if (id === 'openTeacherBtn' || id === 'openTeacherFromTitleBtn') openModal('teacher');
       else if (id === 'openSaveCodeFromTitleBtn' || id === 'openSaveCodeInModalBtn') openModal('savecode');
-      else if (id === 'skipOpeningVideoBtn') closeOpeningVideo();
+      else if (id === 'skipOpeningVideoBtn' && state.activeVideoKind !== 'ending') closeOpeningVideo();
       else if (id === 'replayOpeningVideoBtn') startOpeningVideo(false);
       else if (id === 'unmuteOpeningVideoBtn') {
         const video = document.getElementById('openingVideoEl');
