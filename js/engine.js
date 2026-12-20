@@ -301,6 +301,8 @@
     modalType: null,
     modalTab: 'landmarks',
     openingVideoOpen: false,
+    activeVideoKind: 'intro',
+    endingGateLatch: false,
     worldIntroActive: false,
     unit4PortalOpen: false,
     unit4PortalLatch: false,
@@ -1378,6 +1380,7 @@
     const zMap = window.U3_MAPS.getZoneMap(zoneId);
     const zDef = getZoneDef(zoneId);
     state.zoneId = zMap.id;
+    state.endingGateLatch = false;
     delete state.bossShieldUnlockedZone[zMap.id];
     // 通關後重進長廊：自由複習模式（幻影重生、獎勵不重複發放）
     if (zMap.id === 'zone_final_corridor' && state.defeatedBosses.indexOf(FINAL_BOSS_ID) !== -1 && spawnMode !== 'return') {
@@ -2374,7 +2377,8 @@
       if (monObj.isBoss && monObj.def.id === 'boss_drunk_speedking') grantFivePowerGunReward(true);
       if (monObj.isBoss && monObj.def.id === FINAL_BOSS_ID) {
         grantWisdomCrownReward(true);
-        setTimeout(function () { openFinalEndingDialog(); }, 900);
+        state.endingGateLatch = false;
+        showToast('👑 擊敗最終魔王「暗黑知識」！獲得【回歸之鑰・智慧冠冕】！紅毯盡頭的「✨ 回歸之門」已開啟，走入大門觀看破關動畫！');
       }
       resetCivicBattleState(monObj, true);
 
@@ -3165,7 +3169,7 @@
 
   function updateWorld(dt, nowMs) {
     syncOverlayGuards();
-    if (!state.started || state.worldIntroActive || state.unit4PortalOpen || state.battle || state.dialog || state.activeLandmark || state.modalType) return;
+    if (!state.started || state.openingVideoOpen || state.worldIntroActive || state.unit4PortalOpen || state.battle || state.dialog || state.activeLandmark || state.modalType) return;
     ensureHeroUnstuck();
     if (state.magicBurstAnim && !state.magicBurstAnim.impacted && nowMs >= state.magicBurstAnim.burstMs) {
       executeMagicBurstImpact(state.magicBurstAnim, nowMs);
@@ -3237,6 +3241,18 @@
       }
     }
     if (Date.now() > state.stepProtectUntil) {
+      if (state.zoneId === 'zone_final_boss' && state.defeatedBosses.indexOf(FINAL_BOSS_ID) !== -1) {
+        const dGate = Math.hypot(state.px - 20, state.py - 7);
+        if (dGate > 2.2) state.endingGateLatch = false;
+        else if (dGate <= 1.25 && !state.endingGateLatch) {
+          state.endingGateLatch = true;
+          if (typeof state.resetAnalog === 'function') state.resetAnalog();
+          if (typeof state.resetSkillAim === 'function') state.resetSkillAim();
+          state.keysDown = {};
+          startEndingVideo();
+          return;
+        }
+      }
       const portal = window.U3_MAPS.getPortalAt(state.zoneId, Math.round(state.px), Math.round(state.py));
       if (portal) {
         if (portal.direction === 'next' && portal.requiresBoss && !window.U3_TEST_MODE) {
@@ -5009,6 +5025,52 @@
       }
     }
 
+    // 6.9 最終魔王房間「回歸之門」（擊敗暗黑知識後於紅毯盡頭 x=20, y=7 現身，走入播放破關動畫）
+    if (state.zoneId === 'zone_final_boss' && state.defeatedBosses.indexOf(FINAL_BOSS_ID) !== -1) {
+      const gx = (20 - camX) * DRAW_TILE + DRAW_TILE / 2;
+      const gy = (7 - camY) * DRAW_TILE + DRAW_TILE / 2;
+      const pulseG = 0.72 + 0.28 * Math.sin(nowMs * 0.006);
+      ctx.save();
+      const gAura = ctx.createRadialGradient(gx, gy, 8, gx, gy, DRAW_TILE * 1.45);
+      gAura.addColorStop(0, 'rgba(255, 255, 255, ' + (0.65 * pulseG).toFixed(3) + ')');
+      gAura.addColorStop(0.55, 'rgba(250, 204, 21, ' + (0.42 * pulseG).toFixed(3) + ')');
+      gAura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = gAura;
+      ctx.beginPath();
+      ctx.arc(gx, gy, DRAW_TILE * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      const gateImg = getLoadedImg(art.LANDMARK_SPRITES && art.LANDMARK_SPRITES.lm_return_gate);
+      const gateSize = Math.round(DRAW_TILE * 2.2);
+      if (gateImg) {
+        ctx.drawImage(gateImg, Math.round(gx - gateSize / 2), Math.round(gy - gateSize * 0.62), gateSize, gateSize);
+      } else {
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(gx, gy, DRAW_TILE * 0.65, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      const gLabel = '✨ 回歸之門（走入看破關動畫）';
+      ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
+      const gw = Math.ceil(ctx.measureText(gLabel).width) + 16;
+      const gtx = Math.max(8, Math.min(CANVAS_W - gw - 8, Math.round(gx - gw / 2)));
+      const gty = Math.max(8, Math.round(gy - gateSize * 0.65 - 20));
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeStyle = '#FACC15';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(gtx, gty, gw, 22, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FEF08A';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(gLabel, gtx + gw / 2, gty + 11);
+      ctx.restore();
+    }
+
     // 7. 巡邏怪物與 Boss（免答題怪無光環、縮小尺寸＋⚔️；答題怪保留試煉光環＋❓；Boss 防護罩特效）
     const bossShieldState = getBossShieldStatus();
     state.zoneMonsters.forEach(function (m) {
@@ -6493,27 +6555,40 @@
   function closeOpeningVideo() {
     const ov = document.getElementById('openingVideoOverlay');
     const video = document.getElementById('openingVideoEl');
+    const skipBtn = document.getElementById('skipOpeningVideoBtn');
+    const wasEnding = state.activeVideoKind === 'ending';
     clearOpeningVideoUnlock();
     state.openingVideoOpen = false;
+    state.activeVideoKind = 'intro';
+    if (skipBtn) skipBtn.textContent = '⏭️ 略過動畫';
     if (video) {
       try { video.pause(); video.currentTime = 0; } catch (_e) {}
+      if (wasEnding) {
+        video.src = './assets/video/intro.mp4?v=4';
+      }
     }
     if (ov) ov.classList.add('hidden');
     blurActiveControl();
+    if (wasEnding) {
+      AudioEngine.startBgm();
+      openFinalEndingDialog();
+    }
   }
 
-  function startOpeningVideo(fromInit) {
+  function playOverlayVideoSrc(videoSrc, kind, skipLabel) {
     const ov = document.getElementById('openingVideoOverlay');
     const video = document.getElementById('openingVideoEl');
-    const unmuteBtn = document.getElementById('unmuteOpeningVideoBtn');
     const playBtn = document.getElementById('playOpeningVideoBtn');
+    const skipBtn = document.getElementById('skipOpeningVideoBtn');
     if (!ov || !video) return;
-    if (fromInit && window.U3_TEST_MODE) {
-      closeOpeningVideo();
-      return;
-    }
 
     clearOpeningVideoUnlock();
+    state.activeVideoKind = kind || 'intro';
+    if (skipBtn) skipBtn.textContent = skipLabel || '⏭️ 略過動畫';
+    if (videoSrc && video.getAttribute('src') !== videoSrc) {
+      video.setAttribute('src', videoSrc);
+      try { video.load(); } catch (_e0) {}
+    }
     state.openingVideoOpen = true;
     ov.classList.remove('hidden');
     if (playBtn) playBtn.classList.add('hidden');
@@ -6561,6 +6636,19 @@
         }
       });
     }
+  }
+
+  function startOpeningVideo(fromInit) {
+    if (fromInit && window.U3_TEST_MODE) {
+      closeOpeningVideo();
+      return;
+    }
+    playOverlayVideoSrc('./assets/video/intro.mp4?v=4', 'intro', '⏭️ 略過動畫');
+  }
+
+  function startEndingVideo() {
+    AudioEngine.stopBgm();
+    playOverlayVideoSrc('./assets/video/ending.mp4?v=1', 'ending', '⏭️ 略過破關動畫');
   }
 
   function isUnit4PortalUnlocked() {
