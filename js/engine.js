@@ -1940,12 +1940,13 @@
       updateHud();
       saveProgress(true);
       const zDef = getZoneDef(state.zoneId);
-      const bossAlive = zDef.bossId && state.defeatedBosses.indexOf(zDef.bossId) === -1;
-      const sh = getBossShieldStatus();
+      const seg = (typeof lm.segment === 'number') ? lm.segment : null;
+      const bossAlive = seg !== null ? state.zoneId === 'zone_final_corridor' : (zDef.bossId && state.defeatedBosses.indexOf(zDef.bossId) === -1);
+      const sh = getBossShieldStatus(seg === null ? null : { segment: seg });
       if (bossAlive) {
-        if (!sh.shielded) checkAndAnnounceBossShieldBreak();
+        if (!sh.shielded) checkAndAnnounceBossShieldBreak(seg);
         else if (sh.remainingLandmarks === 0 && sh.remainingMobs > 0) {
-          showToast('📖 本區資訊已全數讀完！尚餘 ' + sh.remainingMobs + ' 隻小怪待清除以解除魔王防護罩！');
+          showToast('📖 本' + (seg === null ? '區' : '段') + '資訊已全數讀完！尚餘 ' + sh.remainingMobs + ' 隻小怪待清除以解除魔王防護罩！');
         }
       }
     }
@@ -5205,7 +5206,8 @@
         ctx.fillStyle = m.noQuiz ? '#22C55E' : '#EF4444';
         ctx.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * (m.hp / m.maxHp)), 4);
       }
-      if (m.isBoss && bossShieldState.shielded) {
+      const mShieldState = m.isBoss ? ((typeof m.segment === 'number') ? getBossShieldStatus(m) : bossShieldState) : null;
+      if (m.isBoss && mShieldState && mShieldState.shielded) {
         const cx = mx + DRAW_TILE / 2;
         const cy = my + DRAW_TILE / 2;
         const shRad = isGiantBoss ? DRAW_TILE * 1.15 : DRAW_TILE * 0.72;
@@ -5235,7 +5237,7 @@
         ctx.closePath();
         ctx.stroke();
 
-        const labelText = '🛡️ 剩 ' + bossShieldState.remainingMobs + '怪·' + bossShieldState.remainingLandmarks + '訊';
+        const labelText = '🛡️ 剩 ' + mShieldState.remainingMobs + '怪·' + mShieldState.remainingLandmarks + '訊';
         ctx.font = 'bold 12px "Noto Sans TC", sans-serif';
         const pillW = Math.ceil(ctx.measureText(labelText).width) + 16;
         const pillH = 22;
