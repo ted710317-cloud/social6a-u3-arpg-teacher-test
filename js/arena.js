@@ -1042,15 +1042,16 @@ function renderCanvas(dtSec) {
     if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[m.defId],px,py,s,s)){ ctx.fillStyle='#7c3aed'; ctx.beginPath(); ctx.arc(vm.x*TILE+24,vm.y*TILE+24,16,0,7); ctx.fill(); }
     hpBar(ctx,vm.x*TILE+6,vm.y*TILE+2,TILE-12,m.hp/m.maxHp,'#a78bfa');
   });
-  // Boss（1.9 倍 + 平滑插值 + 陰影）
+  // Boss（一般 1.9 倍；巨型 Boss 對齊 2.96 倍 + 平滑插值 + 陰影）
   if (snap.boss) {
     var b=snap.boss;
     visState.boss = lerpEntity(visState.boss, b.x, b.y, alpha);
-    var vb=visState.boss, bs=Math.round(TILE*1.9), bx=vb.x*TILE+TILE/2-bs/2, by=vb.y*TILE+TILE-bs+6;
-    drawShadow(ctx, vb.x*TILE+TILE/2, vb.y*TILE+TILE-2, 26, 9);
+    var _giantBoss = (b.defId==='boss_tech_dragon' || b.defId==='boss_bias_shadow');
+    var vb=visState.boss, bs=Math.round(TILE*(_giantBoss?2.96:1.9)), bx=vb.x*TILE+TILE/2-bs/2, by=vb.y*TILE+TILE-bs+6;
+    drawShadow(ctx, vb.x*TILE+TILE/2, vb.y*TILE+TILE-2, _giantBoss?40:26, _giantBoss?13:9);
     if (b.shielded){ ctx.strokeStyle='rgba(96,165,250,0.9)'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(vb.x*TILE+24,vb.y*TILE+24,bs/2+4,0,7); ctx.stroke(); }
     if(!drawImg(ctx,(A.MONSTER_SPRITES||{})[b.defId],bx,by,bs,bs)){ ctx.fillStyle='#991b1b'; ctx.beginPath(); ctx.arc(vb.x*TILE+24,vb.y*TILE+24,30,0,7); ctx.fill(); }
-    hpBar(ctx,vb.x*TILE-10,vb.y*TILE-14,TILE+20,b.hp/b.maxHp,'#ef4444');
+    hpBar(ctx,vb.x*TILE+TILE/2-(_giantBoss?50:34),vb.y*TILE-14,_giantBoss?100:TILE+20,b.hp/b.maxHp,'#ef4444');
     drawPillLabel(ctx, b.name+(b.shielded?'（護盾 '+snap.shieldBreaks+'/2）':'（進度 '+(b.progress||0).toFixed(1)+'/'+(b.progressNeeded||24)+'）'), vb.x*TILE+24, vb.y*TILE-25, 'bold 12px sans-serif', '#FEF08A');
   }
   snap.projectiles.forEach(function(pr){
