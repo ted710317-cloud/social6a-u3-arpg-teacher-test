@@ -1495,7 +1495,7 @@
       zoneId: "zone_4_5_democracy",
       name: "狂飆酒駕失控王",
       spriteKey: "boss_drunk_speedking",
-      hp: 1500,
+      hp: 1150,
       atk: 44,
       exp: 315,
       coins: 245,
