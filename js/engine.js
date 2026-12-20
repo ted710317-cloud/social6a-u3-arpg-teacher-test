@@ -171,10 +171,12 @@
       this.tone(420, 0.11, 'square', 0.07, 0.05);
     },
     playMagicCharge: function () {
-      this.tone(440, 0.14, 'sine', 0.08, 0);
-      this.tone(587, 0.14, 'triangle', 0.09, 0.10);
-      this.tone(784, 0.16, 'sine', 0.10, 0.21);
-      this.tone(1046, 0.20, 'triangle', 0.11, 0.32);
+      this.tone(392, 0.16, 'sine', 0.08, 0);
+      this.tone(494, 0.16, 'triangle', 0.08, 0.14);
+      this.tone(587, 0.18, 'sine', 0.09, 0.28);
+      this.tone(740, 0.18, 'triangle', 0.10, 0.44);
+      this.tone(988, 0.20, 'sine', 0.11, 0.60);
+      this.tone(1318, 0.24, 'triangle', 0.12, 0.76);
     },
     playMagicBurst: function () {
       this.tone(110, 0.28, 'sawtooth', 0.14, 0);
@@ -3624,9 +3626,9 @@
     }
     const now = performance.now();
     state.magic = 0;
-    state.magicBurstAnim = { x: state.px, y: state.py, bornMs: now, burstMs: now + 420, until: now + 1150, impacted: false };
-    state.invulnUntil = Math.max(state.invulnUntil, now + 1350);
-    state.magicBurstLockUntil = now + 440;
+    state.magicBurstAnim = { x: state.px, y: state.py, bornMs: now, burstMs: now + 850, until: now + 1700, impacted: false };
+    state.invulnUntil = Math.max(state.invulnUntil, now + 1900);
+    state.magicBurstLockUntil = now + 870;
 
     const maxHp = getMaxHp();
     const prevHp = state.hp;
@@ -3643,8 +3645,8 @@
     mb.impacted = true;
     mb.x = state.px;
     mb.y = state.py;
-    state.screenShakeUntil = now + 280;
-    state.screenShakeAmp = 9;
+    state.screenShakeUntil = now + 320;
+    state.screenShakeAmp = 11;
     AudioEngine.playMagicBurst();
 
     const burstRange = 3.5;
@@ -4580,79 +4582,169 @@
       ctx.save();
 
       if (nowMs < mb.burstMs) {
-        // 第 1 段：角色聚氣發光（0 ~ 420ms）
+        // 第 1 段：慢速華麗聚氣 ＋ 地面衝天聖光柱（0 ~ 850ms）
         const chargeP = Math.min(1, Math.max(0, (nowMs - mb.bornMs) / Math.max(1, mb.burstMs - mb.bornMs)));
-        const dimAlpha = (0.30 * Math.sin(chargeP * Math.PI * 0.85)).toFixed(3);
-        const spot = ctx.createRadialGradient(cxB, cyB, DRAW_TILE * 0.45, cxB, cyB, DRAW_TILE * 5.2);
+        const dimAlpha = (0.42 * Math.sin(chargeP * Math.PI * 0.88)).toFixed(3);
+        const spot = ctx.createRadialGradient(cxB, cyB, DRAW_TILE * 0.5, cxB, cyB, DRAW_TILE * 5.6);
         spot.addColorStop(0, 'rgba(15, 23, 42, 0)');
         spot.addColorStop(1, 'rgba(15, 23, 42, ' + dimAlpha + ')');
         ctx.fillStyle = spot;
         ctx.fillRect(-20, -20, CANVAS_W + 40, CANVAS_H + 40);
 
-        // 垂直聖光柱與角色全身光暈
-        const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.045);
-        const beamW = (26 + chargeP * 28) * pulse;
-        const beamGrad = ctx.createLinearGradient(cxB - beamW, cyB, cxB + beamW, cyB);
-        beamGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
-        beamGrad.addColorStop(0.5, 'rgba(255, 255, 255, ' + (0.28 + 0.35 * chargeP).toFixed(3) + ')');
-        beamGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        ctx.fillStyle = beamGrad;
-        ctx.fillRect(cxB - beamW, cyB - DRAW_TILE * 2.1, beamW * 2, DRAW_TILE * 2.8);
+        const footY = cyB + DRAW_TILE * 0.30;
+        const pulse = 0.88 + 0.12 * Math.sin(nowMs * 0.04);
 
-        const auraR = DRAW_TILE * (0.65 + 0.42 * chargeP) * pulse;
+        // 地面旋轉聖光魔法陣（透視橢圓雙環＋核心輝光）
+        const circleRx = DRAW_TILE * (0.72 + 0.32 * Math.sin(chargeP * Math.PI * 0.5));
+        const circleRy = circleRx * 0.42;
+        const gCore = ctx.createRadialGradient(cxB, footY, 2, cxB, footY, circleRx * 1.15);
+        gCore.addColorStop(0, 'rgba(255, 255, 255, ' + (0.45 + 0.45 * chargeP).toFixed(3) + ')');
+        gCore.addColorStop(0.5, 'rgba(250, 204, 21, ' + (0.35 + 0.35 * chargeP).toFixed(3) + ')');
+        gCore.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = gCore;
+        ctx.beginPath();
+        ctx.ellipse(cxB, footY, circleRx * 1.15, circleRy * 1.25, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 3 + chargeP * 2.5;
+        ctx.globalAlpha = 0.55 + 0.45 * chargeP;
+        ctx.setLineDash([12, 7]);
+        ctx.lineDashOffset = -nowMs * 0.08;
+        ctx.beginPath();
+        ctx.ellipse(cxB, footY, circleRx, circleRy, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2;
+        ctx.lineDashOffset = nowMs * 0.06;
+        ctx.beginPath();
+        ctx.ellipse(cxB, footY, circleRx * 0.68, circleRy * 0.68, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // 從地面直衝天際的多層聖光柱（随 chargeP 漸強）
+        const ramp = chargeP < 0.35 ? (chargeP / 0.35) * 0.45 : (0.45 + ((chargeP - 0.35) / 0.65) * 0.55);
+        const outerW = (28 + ramp * 52) * pulse;
+        const midW = outerW * 0.56;
+        const coreW = outerW * 0.24;
+
+        const pOuter = ctx.createLinearGradient(cxB - outerW, footY, cxB + outerW, footY);
+        pOuter.addColorStop(0, 'rgba(56, 189, 248, 0)');
+        pOuter.addColorStop(0.5, 'rgba(56, 189, 248, ' + (0.25 + 0.45 * ramp).toFixed(3) + ')');
+        pOuter.addColorStop(1, 'rgba(56, 189, 248, 0)');
+        ctx.fillStyle = pOuter;
+        ctx.fillRect(cxB - outerW, -20, outerW * 2, footY + 28);
+
+        const pMid = ctx.createLinearGradient(cxB - midW, footY, cxB + midW, footY);
+        pMid.addColorStop(0, 'rgba(250, 204, 21, 0)');
+        pMid.addColorStop(0.5, 'rgba(250, 204, 21, ' + (0.35 + 0.50 * ramp).toFixed(3) + ')');
+        pMid.addColorStop(1, 'rgba(250, 204, 21, 0)');
+        ctx.fillStyle = pMid;
+        ctx.fillRect(cxB - midW, -20, midW * 2, footY + 24);
+
+        const pCore = ctx.createLinearGradient(cxB - coreW, footY, cxB + coreW, footY);
+        pCore.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        pCore.addColorStop(0.5, 'rgba(255, 255, 255, ' + (0.45 + 0.50 * ramp).toFixed(3) + ')');
+        pCore.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = pCore;
+        ctx.fillRect(cxB - coreW, -20, coreW * 2, footY + 22);
+
+        // 8 道從地面高速向上竄升的聖光流光束
+        for (let r = 0; r < 8; r++) {
+          const rxOff = Math.sin(r * 2.1 + chargeP * 4.5) * (circleRx * 0.85);
+          const streakPhase = (chargeP * 2.4 + r * 0.19) % 1;
+          const syBottom = footY - streakPhase * (footY + 60);
+          const syTop = syBottom - (55 + ramp * 85);
+          const sg = ctx.createLinearGradient(cxB + rxOff, syBottom, cxB + rxOff, syTop);
+          sg.addColorStop(0, 'rgba(255, 255, 255, 0)');
+          sg.addColorStop(0.5, r % 2 === 0 ? 'rgba(255, 255, 255, 0.85)' : 'rgba(250, 204, 21, 0.85)');
+          sg.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.strokeStyle = sg;
+          ctx.lineWidth = r % 2 === 0 ? 3.5 : 2.5;
+          ctx.beginPath();
+          ctx.moveTo(cxB + rxOff, syBottom);
+          ctx.lineTo(cxB + rxOff, syTop);
+          ctx.stroke();
+        }
+
+        // 角色全身聖光暈與向內收縮聚氣光環
+        const auraR = DRAW_TILE * (0.72 + 0.52 * chargeP) * pulse;
         const aura = ctx.createRadialGradient(cxB, cyB, 4, cxB, cyB, auraR);
-        aura.addColorStop(0, 'rgba(255, 255, 255, ' + (0.55 + 0.4 * chargeP).toFixed(3) + ')');
-        aura.addColorStop(0.45, 'rgba(250, 204, 21, ' + (0.45 + 0.3 * chargeP).toFixed(3) + ')');
+        aura.addColorStop(0, 'rgba(255, 255, 255, ' + (0.60 + 0.35 * chargeP).toFixed(3) + ')');
+        aura.addColorStop(0.45, 'rgba(250, 204, 21, ' + (0.48 + 0.32 * chargeP).toFixed(3) + ')');
         aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
         ctx.fillStyle = aura;
         ctx.beginPath();
         ctx.arc(cxB, cyB, auraR, 0, Math.PI * 2);
         ctx.fill();
 
-        // 向內收縮金色聚氣光環
-        const ringR = DRAW_TILE * (2.2 * (1 - chargeP) + 0.25);
+        const ringR = DRAW_TILE * (2.4 * (1 - chargeP) + 0.25);
         ctx.strokeStyle = '#FACC15';
-        ctx.lineWidth = 4 + chargeP * 4;
+        ctx.lineWidth = 4 + chargeP * 4.5;
         ctx.globalAlpha = 0.35 + 0.65 * chargeP;
         ctx.beginPath();
         ctx.arc(cxB, cyB, ringR, 0, Math.PI * 2);
         ctx.stroke();
 
-        // 16 顆向角色中心匯聚的星芒粒子
-        for (let i = 0; i < 16; i++) {
-          const baseAng = (i * Math.PI * 2) / 16 + chargeP * 2.2;
-          const dist = DRAW_TILE * (2.4 * (1 - Math.pow(chargeP, 1.35)) + 0.15);
-          const px = cxB + Math.cos(baseAng) * dist;
-          const py = cyB + Math.sin(baseAng) * dist;
-          ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#FDE68A';
+        // 28 顆從地面盤旋向上升騰的金色/純白星芒粒子
+        for (let i = 0; i < 28; i++) {
+          const pCycle = (chargeP * 1.9 + i * 0.11) % 1;
+          const swirlAng = (i * Math.PI * 2) / 14 + pCycle * 4.2;
+          const radius = circleRx * (0.95 - pCycle * 0.45);
+          const px = cxB + Math.cos(swirlAng) * radius;
+          const py = footY - pCycle * DRAW_TILE * 3.6;
+          ctx.globalAlpha = Math.sin(pCycle * Math.PI) * (0.65 + 0.35 * chargeP);
+          ctx.fillStyle = i % 3 === 0 ? '#FFFFFF' : (i % 3 === 1 ? '#FDE68A' : '#38BDF8');
           ctx.beginPath();
-          ctx.arc(px, py, 3 + chargeP * 2.5, 0, Math.PI * 2);
+          ctx.arc(px, py, 2.5 + (1 - pCycle) * 2.5, 0, Math.PI * 2);
           ctx.fill();
         }
       } else {
-        // 第 2～3 段：十字星芒閃爆 ＋ 多層勇者聖光衝擊波（420ms ~ 1150ms）
+        // 第 2～3 段：超新星衝天聖光柱 ＋ 十字星芒閃爆 ＋ 多層勇者聖光衝擊波（850ms ~ 1700ms）
         const burstDur = Math.max(1, mb.until - mb.burstMs);
         const burstElapsed = nowMs - mb.burstMs;
         const progB = Math.min(1, Math.max(0, burstElapsed / burstDur));
+        const footY = cyB + DRAW_TILE * 0.30;
 
-        // 第 2 段瞬間全畫面柔白金閃光（前 95ms）
-        if (burstElapsed < 95) {
-          const flashAlpha = (1 - burstElapsed / 95) * 0.42;
+        // 第 2 段瞬間全畫面柔白金閃光（前 120ms）
+        if (burstElapsed < 120) {
+          const flashAlpha = (1 - burstElapsed / 120) * 0.52;
           ctx.fillStyle = 'rgba(255, 251, 235, ' + flashAlpha.toFixed(3) + ')';
           ctx.fillRect(-20, -20, CANVAS_W + 40, CANVAS_H + 40);
         }
 
-        // 十字高能星芒（Cross Flare，前 260ms）
-        if (burstElapsed < 260) {
-          const flareP = burstElapsed / 260;
-          const flareLen = DRAW_TILE * (2.6 - flareP * 1.4);
+        // 爆發瞬間超強地面衝天光柱（前 340ms）
+        if (burstElapsed < 340) {
+          const pFade = 1 - burstElapsed / 340;
+          const bOuterW = 96 * (0.45 + 0.55 * pFade);
+          const bCoreW = 36 * pFade;
+          const bOuter = ctx.createLinearGradient(cxB - bOuterW, footY, cxB + bOuterW, footY);
+          bOuter.addColorStop(0, 'rgba(56, 189, 248, 0)');
+          bOuter.addColorStop(0.35, 'rgba(250, 204, 21, ' + (0.75 * pFade).toFixed(3) + ')');
+          bOuter.addColorStop(0.5, 'rgba(255, 255, 255, ' + (0.95 * pFade).toFixed(3) + ')');
+          bOuter.addColorStop(0.65, 'rgba(250, 204, 21, ' + (0.75 * pFade).toFixed(3) + ')');
+          bOuter.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = bOuter;
+          ctx.fillRect(cxB - bOuterW, -20, bOuterW * 2, footY + 32);
+
+          if (bCoreW > 1) {
+            ctx.fillStyle = 'rgba(255, 255, 255, ' + (0.9 * pFade).toFixed(3) + ')';
+            ctx.fillRect(cxB - bCoreW, -20, bCoreW * 2, footY + 26);
+          }
+        }
+
+        // 十字高能星芒（Cross Flare，前 280ms）
+        if (burstElapsed < 280) {
+          const flareP = burstElapsed / 280;
+          const flareLen = DRAW_TILE * (2.8 - flareP * 1.5);
           ctx.globalAlpha = 1 - flareP;
           ctx.fillStyle = '#FFFFFF';
           ctx.beginPath();
-          ctx.ellipse(cxB, cyB, flareLen, 8 * (1 - flareP * 0.5), 0, 0, Math.PI * 2);
+          ctx.ellipse(cxB, cyB, flareLen, 9 * (1 - flareP * 0.5), 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.beginPath();
-          ctx.ellipse(cxB, cyB, 8 * (1 - flareP * 0.5), flareLen, 0, 0, Math.PI * 2);
+          ctx.ellipse(cxB, cyB, 9 * (1 - flareP * 0.5), flareLen, 0, 0, Math.PI * 2);
           ctx.fill();
         }
 
