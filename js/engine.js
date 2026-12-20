@@ -1860,6 +1860,15 @@
       let expGain = Number(monObj.def.exp || (monObj.noQuiz ? 5 : 30));
       if (monObj.noQuiz) {
         if (state.level >= softCap) expGain = 1;
+        if (!monObj._killedByBurst) {
+          const prevMagic = state.magic || 0;
+          if (prevMagic < 100) {
+            let nextMagic = prevMagic + (20 / 3);
+            if (nextMagic >= 99.9) nextMagic = 100;
+            state.magic = Math.min(100, nextMagic);
+            spawnFloatText(state.px, state.py - 0.95, state.magic >= 100 ? '⚡ 聚氣 100% 滿格！' : '⚡ +7% 聚氣', '#38BDF8');
+          }
+        }
       } else if (!monObj.isBoss && state.level >= softCap) {
         expGain = Math.max(1, Math.round(expGain * 0.15));
       }
@@ -3621,7 +3630,7 @@
   function triggerMagicBurst() {
     if (!state.started || state.battle || state.modalType || state.dialog || state.activeLandmark || state.worldIntroActive || state.unit4PortalOpen) return;
     if ((state.magic || 0) < 100) {
-      showToast('⚡ 聚氣尚在累積中（目前 ' + Math.floor(state.magic || 0) + '%），答對 5 題集滿 100% 即可施放！');
+      showToast('⚡ 聚氣尚在累積中（目前 ' + Math.floor(state.magic || 0) + '%），答對 5 題或擊倒小怪（3 隻＝1 題）集滿 100% 即可施放！');
       return;
     }
     const now = performance.now();
@@ -3686,6 +3695,7 @@
             spawnFloatText(m.x, m.y - 0.85, '⚡ 本戰已用過聚氣必殺', '#38BDF8');
           }
         } else if (m.noQuiz) {
+          m._killedByBurst = true;
           hitMonsterByAttack(m, 999);
           clearedMobs += 1;
         } else {
