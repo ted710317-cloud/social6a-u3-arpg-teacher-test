@@ -554,7 +554,7 @@
       bossDropOnly: true,
       atkBonus: 11,
       hpBonus: 30,
-      desc: "擊敗「狂飆酒駕失控王」限定掉落！T4.5 準畢業神兵，揮動時朝前方 4 格發射金藍貫穿星光束，貫穿小怪與障礙，並讓免答題小怪定身 0.8 秒！",
+      desc: "擊敗「狂飆酒駕失控王」限定掉落！T4.5 準畢業神兵，揮動時朝前方 6.5 格發射金藍貫穿星光束，終點爆開成五道象徵五院的星輝雷射並定身小怪 0.8 秒！",
       eduConcept: "五權分工、互相制衡：行政、立法、司法、考試、監察五院分工合作，公民參與讓民主更完整。",
       skillKey: "five_power_beam"
     },
@@ -1654,18 +1654,18 @@
     }
   ];
 
-  // 最終試煉・試煉長廊魔王幻影（10）：HP 350–500（Hung 2026-12-20 修訂：每隻約 3～4 題答對擊敗）、保留原招式（baseBossId 對應）、不掉裝備
+  // 最終試煉・試煉長廊魔王幻影（10）：HP 250–330（每隻約 2～3 題答對擊敗）、保留原招式（baseBossId 對應）、不掉裝備
   const FINAL_PHANTOMS = [
-    { id: "boss_phantom_energy_golem", baseBossId: "boss_energy_golem", zoneId: "zone_final_corridor", name: "幻影・能源失衡雙子巨像", spriteKey: "boss_energy_golem", hp: 350, atk: 38, exp: 120, coins: 30, isBoss: true, phantom: true, segment: 0, desc: "暗黑知識召喚的雙子巨像幻影，檢驗能源平衡的複習！" },
-    { id: "boss_phantom_biotech_golem", baseBossId: "boss_biotech_golem", zoneId: "zone_final_corridor", name: "幻影・失控生技傀儡", spriteKey: "boss_biotech_golem", hp: 360, atk: 38, exp: 130, coins: 38, isBoss: true, phantom: true, segment: 0, desc: "生技傀儡的幻影，生命倫理與科學知識缺一不可！" },
-    { id: "boss_phantom_clickfarm_hydra", baseBossId: "boss_clickfarm_hydra", zoneId: "zone_final_corridor", name: "幻影・農場文九頭蛇", spriteKey: "boss_clickfarm_hydra", hp: 380, atk: 40, exp: 140, coins: 45, isBoss: true, phantom: true, segment: 1, desc: "九頭蛇幻影的假消息頭顱又長出來了，事實查核才能斬除！" },
-    { id: "boss_phantom_ai_core", baseBossId: "boss_ai_core", zoneId: "zone_final_corridor", name: "幻影・失控 AI 核心", spriteKey: "boss_ai_core", hp: 400, atk: 40, exp: 150, coins: 55, isBoss: true, phantom: true, segment: 1, desc: "AI 核心幻影忘記了著作權與資安規則，重新校準它！" },
-    { id: "boss_phantom_tech_dragon", baseBossId: "boss_tech_dragon", zoneId: "zone_final_corridor", name: "幻影・失衡科技巨龍", spriteKey: "boss_tech_dragon", hp: 420, atk: 42, exp: 170, coins: 75, isBoss: true, phantom: true, segment: 2, desc: "科技巨龍的幻影，永續科技公民的決心再次受到考驗！" },
-    { id: "boss_phantom_dark_tudigong", baseBossId: "boss_dark_tudigong", zoneId: "zone_final_corridor", name: "幻影・暗黑土地公", spriteKey: "boss_dark_tudigong", hp: 430, atk: 42, exp: 180, coins: 85, isBoss: true, phantom: true, segment: 2, desc: "土地公的幻影被濁氣影響，用風俗信仰知識喚醒祂！" },
-    { id: "boss_phantom_unbalanced_scale", baseBossId: "boss_unbalanced_scale", zoneId: "zone_final_corridor", name: "幻影・失衡天平魔", spriteKey: "boss_unbalanced_scale", hp: 450, atk: 44, exp: 190, coins: 93, isBoss: true, phantom: true, segment: 3, desc: "天平魔幻影再次失衡，用道德與法律知識恢復平衡！" },
-    { id: "boss_phantom_bias_shadow", baseBossId: "boss_bias_shadow", zoneId: "zone_final_corridor", name: "幻影・封口偏見影魔", spriteKey: "boss_bias_shadow", hp: 470, atk: 44, exp: 200, coins: 103, isBoss: true, phantom: true, segment: 3, desc: "影魔幻影戴著蒙眼封口面具，用憲法知識揭開它！" },
-    { id: "boss_phantom_tax_blackhole", baseBossId: "boss_tax_blackhole", zoneId: "zone_final_corridor", name: "幻影・逃稅黑洞巨怪", spriteKey: "boss_tax_blackhole", hp: 480, atk: 46, exp: 210, coins: 113, isBoss: true, phantom: true, segment: 4, desc: "黑洞巨怪幻影又張開大口吞噬稅金，用三大義務知識封住它！" },
-    { id: "boss_phantom_drunk_speedking", baseBossId: "boss_drunk_speedking", zoneId: "zone_final_corridor", name: "幻影・狂飆酒駕失控王", spriteKey: "boss_drunk_speedking", hp: 500, atk: 46, exp: 220, coins: 123, isBoss: true, phantom: true, segment: 4, desc: "酒駕失控王的幻影再度狂飆，用五院分工與防制酒駕知識讓它停下！" }
+    { id: "boss_phantom_energy_golem", baseBossId: "boss_energy_golem", zoneId: "zone_final_corridor", name: "幻影・能源失衡雙子巨像", spriteKey: "boss_energy_golem", hp: 250, atk: 38, exp: 120, coins: 30, isBoss: true, phantom: true, segment: 0, desc: "暗黑知識召喚的雙子巨像幻影，檢驗能源平衡的複習！" },
+    { id: "boss_phantom_biotech_golem", baseBossId: "boss_biotech_golem", zoneId: "zone_final_corridor", name: "幻影・失控生技傀儡", spriteKey: "boss_biotech_golem", hp: 260, atk: 38, exp: 130, coins: 38, isBoss: true, phantom: true, segment: 0, desc: "生技傀儡的幻影，生命倫理與科學知識缺一不可！" },
+    { id: "boss_phantom_clickfarm_hydra", baseBossId: "boss_clickfarm_hydra", zoneId: "zone_final_corridor", name: "幻影・農場文九頭蛇", spriteKey: "boss_clickfarm_hydra", hp: 270, atk: 40, exp: 140, coins: 45, isBoss: true, phantom: true, segment: 1, desc: "九頭蛇幻影的假消息頭顱又長出來了，事實查核才能斬除！" },
+    { id: "boss_phantom_ai_core", baseBossId: "boss_ai_core", zoneId: "zone_final_corridor", name: "幻影・失控 AI 核心", spriteKey: "boss_ai_core", hp: 280, atk: 40, exp: 150, coins: 55, isBoss: true, phantom: true, segment: 1, desc: "AI 核心幻影忘記了著作權與資安規則，重新校準它！" },
+    { id: "boss_phantom_tech_dragon", baseBossId: "boss_tech_dragon", zoneId: "zone_final_corridor", name: "幻影・失衡科技巨龍", spriteKey: "boss_tech_dragon", hp: 290, atk: 42, exp: 170, coins: 75, isBoss: true, phantom: true, segment: 2, desc: "科技巨龍的幻影，永續科技公民的決心再次受到考驗！" },
+    { id: "boss_phantom_dark_tudigong", baseBossId: "boss_dark_tudigong", zoneId: "zone_final_corridor", name: "幻影・暗黑土地公", spriteKey: "boss_dark_tudigong", hp: 300, atk: 42, exp: 180, coins: 85, isBoss: true, phantom: true, segment: 2, desc: "土地公的幻影被濁氣影響，用風俗信仰知識喚醒祂！" },
+    { id: "boss_phantom_unbalanced_scale", baseBossId: "boss_unbalanced_scale", zoneId: "zone_final_corridor", name: "幻影・失衡天平魔", spriteKey: "boss_unbalanced_scale", hp: 310, atk: 44, exp: 190, coins: 93, isBoss: true, phantom: true, segment: 3, desc: "天平魔幻影再次失衡，用道德與法律知識恢復平衡！" },
+    { id: "boss_phantom_bias_shadow", baseBossId: "boss_bias_shadow", zoneId: "zone_final_corridor", name: "幻影・封口偏見影魔", spriteKey: "boss_bias_shadow", hp: 320, atk: 44, exp: 200, coins: 103, isBoss: true, phantom: true, segment: 3, desc: "影魔幻影戴著蒙眼封口面具，用憲法知識揭開它！" },
+    { id: "boss_phantom_tax_blackhole", baseBossId: "boss_tax_blackhole", zoneId: "zone_final_corridor", name: "幻影・逃稅黑洞巨怪", spriteKey: "boss_tax_blackhole", hp: 325, atk: 46, exp: 210, coins: 113, isBoss: true, phantom: true, segment: 4, desc: "黑洞巨怪幻影又張開大口吞噬稅金，用三大義務知識封住它！" },
+    { id: "boss_phantom_drunk_speedking", baseBossId: "boss_drunk_speedking", zoneId: "zone_final_corridor", name: "幻影・狂飆酒駕失控王", spriteKey: "boss_drunk_speedking", hp: 330, atk: 46, exp: 220, coins: 123, isBoss: true, phantom: true, segment: 4, desc: "酒駕失控王的幻影再度狂飆，用五院分工與防制酒駕知識讓它停下！" }
   ];
 
   // 9 組《田園詩勇者傳》高畫質 NPC 教學對話與任務引導

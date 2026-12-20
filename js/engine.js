@@ -3170,6 +3170,10 @@
     if (state.magicBurstAnim && !state.magicBurstAnim.impacted && nowMs >= state.magicBurstAnim.burstMs) {
       executeMagicBurstImpact(state.magicBurstAnim, nowMs);
     }
+    if (state.slashAnim && state.slashAnim.isFiveBeam && !state.slashAnim.splitImpacted && nowMs >= state.slashAnim.splitMs) {
+      state.slashAnim.splitImpacted = true;
+      executeFivePowerSplitImpact(state.slashAnim, nowMs);
+    }
 
     // 1. 計算輸入向量（虛擬搖桿 + 短按推進 + 鍵盤方向鍵/WASD + 實體手把）
     let ix = state.joyVec.x || 0;
@@ -4035,7 +4039,7 @@
       return { shape: 'ray', range: 2.35, color: '#F59E0B', accent: '#38BDF8' };
     }
     if (hasEquippedSkill('five_power_beam') || wId === 'eq_wpn_five_power_gun') {
-      return { shape: 'ray', range: 4.35, color: '#FACC15', accent: '#38BDF8' };
+      return { shape: 'ray', range: 6.5, color: '#FACC15', accent: '#38BDF8' };
     }
     if (hasEquippedSkill('baton_stun') || wId === 'eq_wpn_police_baton') {
       return { shape: 'cone', range: 1.35, halfArc: 0.85, color: '#38BDF8', accent: '#EF4444' };
@@ -4151,7 +4155,15 @@
     };
     const color = colorMap[weaponKey] || '#FACC15';
     const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : (isFiveGun ? '#38BDF8' : (isOrderStaff ? '#38BDF8' : (isPoliceBaton ? '#EF4444' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF')))));
-    state.slashAnim = { angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey, isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff, isFiveBeam: isFiveGun, isBatonWave: isPoliceBaton, bornMs: now, until: now + (isEarthStaff ? 420 : (isFiveGun ? 420 : (isOrderStaff ? 380 : (isPoliceBaton ? 320 : 250)))) };
+    state.slashAnim = {
+      angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey,
+      isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff,
+      isFiveBeam: isFiveGun, isBatonWave: isPoliceBaton,
+      originX: state.px, originY: state.py,
+      burstX: state.px + dirVec.dx * 6.5, burstY: state.py + dirVec.dy * 6.5,
+      splitMs: now + 260, splitImpacted: false,
+      bornMs: now, until: now + (isFiveGun ? 720 : (isEarthStaff ? 420 : (isOrderStaff ? 380 : (isPoliceBaton ? 320 : 250))))
+    };
 
     // 1. 砍草叢／科技木箱（不跳題，掉金幣/愛心/考前速記小紙條）
     const slashX = state.px + dirVec.dx * 0.95;
@@ -4226,9 +4238,9 @@
       }
     }
 
-    // 1.8 五院星輝秩序槍：前方 4 格金藍貫穿星光束，貫穿小怪與障礙；免答題小怪定身 0.8 秒，答題怪觸發戰鬥
+    // 1.8 五院星輝秩序槍：第 1 段前方 6.5 格金藍貫穿星光束；第 2 段在終點爆開成象徵五院的五道雷射
     if (isFiveGun) {
-      const beamRange5 = 4.35;
+      const beamRange5 = 6.5;
       const beamHalfWidth5 = 0.65;
       function inFiveBeam(tx, ty) {
         const rx = tx - state.px;
@@ -4262,6 +4274,52 @@
         if (state.battle) return;
       }
     }
+
+  function executeFivePowerSplitImpact(sa, now) {
+    if (!sa) return;
+    AudioEngine.tone(880, 0.08, 'triangle', 0.09, 0);
+    AudioEngine.tone(1320, 0.14, 'sine', 0.08, 0.04);
+    const bx = sa.burstX;
+    const by = sa.burstY;
+    const rayLen = 2.6;
+    const rayHalfW = 0.55;
+    const rayDirs = [];
+    for (let i = 0; i < 5; i += 1) {
+      const ang = sa.angle + (i * Math.PI * 2) / 5;
+      rayDirs.push({ dx: Math.cos(ang), dy: Math.sin(ang) });
+    }
+    function inSplitFive(tx, ty) {
+      const rx = tx - bx;
+      const ry = ty - by;
+      if (Math.hypot(rx, ry) <= 0.85) return true;
+      for (let i = 0; i < 5; i += 1) {
+        const d = rayDirs[i];
+        const along = rx * d.dx + ry * d.dy;
+        const perp = Math.abs(rx * d.dy - ry * d.dx);
+        if (along > 0.1 && along <= rayLen && perp <= rayHalfW) return true;
+      }
+      return false;
+    }
+    state.zoneProps.forEach(function (p) {
+      if (!p.cut && inSplitFive(p.x, p.y)) cutPropBySlash(p, now);
+    });
+    let hitQuiz = null;
+    let bestDist = Infinity;
+    state.zoneMonsters.forEach(function (m) {
+      if (m.defeated) return;
+      if (inSplitFive(m.x, m.y)) {
+        const d = Math.hypot(m.x - bx, m.y - by);
+        if (m.noQuiz) {
+          hitMonsterByAttack(m, 0);
+          if (!m.defeated) m.stunUntil = now + 800;
+        } else if (d < bestDist) {
+          bestDist = d;
+          hitQuiz = m;
+        }
+      }
+    });
+    if (hitQuiz && !state.battle) hitMonsterByAttack(hitQuiz, 0);
+  }
 
     // 1.7 秩序警棍：前方 1 格近戰藍紅秩序光波（非遠距），橫掃面前 1 格小怪與草叢木箱並附加緩速
     if (isPoliceBaton) {
@@ -5498,45 +5556,115 @@
       ctx.restore();
     }
 
-    // 9.65 五院星輝秩序槍前方 4 格金藍貫穿星光束（五色星點沿光束閃爍）
+    // 9.65 五院星輝秩序槍：第 1 段前方 6.5 格金藍貫穿星光束 → 第 2 段終點爆開成五道五院星輝雷射
     if (state.slashAnim && state.slashAnim.isFiveBeam && nowMs < state.slashAnim.until) {
       const sa5 = state.slashAnim;
-      const prog5 = Math.min(1, Math.max(0, (nowMs - sa5.bornMs) / (sa5.until - sa5.bornMs)));
-      const cx5 = Math.round((state.px - camX) * DRAW_TILE + DRAW_TILE / 2);
-      const cy5 = Math.round((state.py - camY) * DRAW_TILE + DRAW_TILE / 2);
-      const beamLen5 = DRAW_TILE * 4.35 * Math.min(1, prog5 * 2.2);
-      const ex5 = cx5 + sa5.dx * beamLen5;
-      const ey5 = cy5 + sa5.dy * beamLen5;
-      ctx.save();
-      ctx.globalAlpha = (1 - prog5) * 0.35;
-      ctx.strokeStyle = '#38BDF8';
-      ctx.lineWidth = 22;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cx5, cy5);
-      ctx.lineTo(ex5, ey5);
-      ctx.stroke();
-      ctx.globalAlpha = 1 - prog5;
-      ctx.strokeStyle = '#FACC15';
-      ctx.lineWidth = 10;
-      ctx.beginPath();
-      ctx.moveTo(cx5, cy5);
-      ctx.lineTo(ex5, ey5);
-      ctx.stroke();
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(cx5, cy5);
-      ctx.lineTo(ex5, ey5);
-      ctx.stroke();
+      const ox5 = Math.round(((sa5.originX != null ? sa5.originX : state.px) - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const oy5 = Math.round(((sa5.originY != null ? sa5.originY : state.py) - camY) * DRAW_TILE + DRAW_TILE / 2);
+      const bx5 = Math.round(((sa5.burstX != null ? sa5.burstX : (state.px + sa5.dx * 6.5)) - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const by5 = Math.round(((sa5.burstY != null ? sa5.burstY : (state.py + sa5.dy * 6.5)) - camY) * DRAW_TILE + DRAW_TILE / 2);
       const gemColors = ['#EF4444', '#38BDF8', '#34D399', '#FACC15', '#A78BFA'];
-      for (let gi = 0; gi < 5; gi += 1) {
-        const gt = (gi + 1) / 6;
-        ctx.globalAlpha = 1 - prog5;
-        ctx.fillStyle = gemColors[gi];
+      ctx.save();
+
+      if (nowMs < (sa5.splitMs || sa5.until)) {
+        const p1 = Math.min(1, Math.max(0, (nowMs - sa5.bornMs) / Math.max(1, (sa5.splitMs || sa5.until) - sa5.bornMs)));
+        const beamLen5 = DRAW_TILE * 6.5 * Math.min(1, p1 * 1.45);
+        const ex5 = ox5 + sa5.dx * beamLen5;
+        const ey5 = oy5 + sa5.dy * beamLen5;
+
+        ctx.globalAlpha = 0.42;
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 22;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.arc(cx5 + sa5.dx * beamLen5 * gt, cy5 + sa5.dy * beamLen5 * gt, 5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(ox5, oy5);
+        ctx.lineTo(ex5, ey5);
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.95;
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.moveTo(ox5, oy5);
+        ctx.lineTo(ex5, ey5);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(ox5, oy5);
+        ctx.lineTo(ex5, ey5);
+        ctx.stroke();
+
+        for (let gi = 0; gi < 5; gi += 1) {
+          const gt = (gi + 1) / 6;
+          ctx.fillStyle = gemColors[gi];
+          ctx.beginPath();
+          ctx.arc(ox5 + sa5.dx * beamLen5 * gt, oy5 + sa5.dy * beamLen5 * gt, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        const splitDur = Math.max(1, sa5.until - sa5.splitMs);
+        const p2 = Math.min(1, Math.max(0, (nowMs - sa5.splitMs) / splitDur));
+        const fade2 = 1 - p2;
+
+        // 殘留主光束淡出
+        if (p2 < 0.45) {
+          ctx.globalAlpha = (1 - p2 / 0.45) * 0.45;
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = 8 * (1 - p2);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(ox5, oy5);
+          ctx.lineTo(bx5, by5);
+          ctx.stroke();
+        }
+
+        // 終點爆開光環
+        const ringR = DRAW_TILE * (0.4 + p2 * 1.45);
+        ctx.globalAlpha = fade2 * 0.85;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 5 * fade2;
+        ctx.beginPath();
+        ctx.arc(bx5, by5, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 五道象徵五院的星輝雷射（每 72° 一道）
+        const laserLen = DRAW_TILE * 2.6 * Math.min(1, p2 * 2.4);
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 5; i += 1) {
+          const ang = sa5.angle + (i * Math.PI * 2) / 5;
+          const lx = bx5 + Math.cos(ang) * laserLen;
+          const ly = by5 + Math.sin(ang) * laserLen;
+
+          ctx.globalAlpha = fade2 * 0.42;
+          ctx.strokeStyle = gemColors[i];
+          ctx.lineWidth = 16 * (0.5 + 0.5 * fade2);
+          ctx.beginPath();
+          ctx.moveTo(bx5, by5);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+
+          ctx.globalAlpha = fade2;
+          ctx.strokeStyle = gemColors[i];
+          ctx.lineWidth = 7;
+          ctx.beginPath();
+          ctx.moveTo(bx5, by5);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 2.8;
+          ctx.beginPath();
+          ctx.moveTo(bx5, by5);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+
+          ctx.fillStyle = gemColors[i];
+          ctx.beginPath();
+          ctx.arc(lx, ly, 5.5 * (0.5 + 0.5 * fade2), 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
