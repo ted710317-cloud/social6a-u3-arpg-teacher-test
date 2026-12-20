@@ -303,6 +303,7 @@
     openingVideoOpen: false,
     activeVideoKind: 'intro',
     endingGateLatch: false,
+    fivePowerBursts: [],
     worldIntroActive: false,
     unit4PortalOpen: false,
     unit4PortalLatch: false,
@@ -1381,6 +1382,7 @@
     const zDef = getZoneDef(zoneId);
     state.zoneId = zMap.id;
     state.endingGateLatch = false;
+    state.fivePowerBursts = [];
     delete state.bossShieldUnlockedZone[zMap.id];
     // 通關後重進長廊：自由複習模式（幻影重生、獎勵不重複發放）
     if (zMap.id === 'zone_final_corridor' && state.defeatedBosses.indexOf(FINAL_BOSS_ID) !== -1 && spawnMode !== 'return') {
@@ -3174,9 +3176,17 @@
     if (state.magicBurstAnim && !state.magicBurstAnim.impacted && nowMs >= state.magicBurstAnim.burstMs) {
       executeMagicBurstImpact(state.magicBurstAnim, nowMs);
     }
-    if (state.slashAnim && state.slashAnim.isFiveBeam && !state.slashAnim.splitImpacted && nowMs >= state.slashAnim.splitMs) {
-      state.slashAnim.splitImpacted = true;
-      executeFivePowerSplitImpact(state.slashAnim, nowMs);
+    if (Array.isArray(state.fivePowerBursts) && state.fivePowerBursts.length > 0) {
+      for (let i = state.fivePowerBursts.length - 1; i >= 0; i -= 1) {
+        const fb = state.fivePowerBursts[i];
+        if (!fb.splitImpacted && nowMs >= fb.splitMs) {
+          fb.splitImpacted = true;
+          executeFivePowerSplitImpact(fb, nowMs);
+        }
+        if (nowMs >= fb.until) {
+          state.fivePowerBursts.splice(i, 1);
+        }
+      }
     }
 
     // 1. 計算輸入向量（虛擬搖桿 + 短按推進 + 鍵盤方向鍵/WASD + 實體手把）
@@ -4116,6 +4126,54 @@
     ctx.restore();
   }
 
+  function executeFivePowerSplitImpact(fb, now) {
+    if (!fb) return;
+    AudioEngine.tone(880, 0.08, 'triangle', 0.09, 0);
+    AudioEngine.tone(1320, 0.14, 'sine', 0.08, 0.04);
+    const bx = fb.burstX;
+    const by = fb.burstY;
+    const rayLen = 2.6;
+    const rayHalfW = 0.55;
+    const rayDirs = [];
+    for (let i = 0; i < 5; i += 1) {
+      const ang = fb.angle + (i * Math.PI * 2) / 5;
+      rayDirs.push({ dx: Math.cos(ang), dy: Math.sin(ang) });
+    }
+    function inSplitFive(tx, ty, extraR) {
+      const pad = Number(extraR || 0);
+      const rx = tx - bx;
+      const ry = ty - by;
+      if (Math.hypot(rx, ry) <= 0.85 + pad) return true;
+      for (let i = 0; i < 5; i += 1) {
+        const d = rayDirs[i];
+        const along = rx * d.dx + ry * d.dy;
+        const perp = Math.abs(rx * d.dy - ry * d.dx);
+        if (along > -0.2 && along <= rayLen + pad && perp <= rayHalfW + pad) return true;
+      }
+      return false;
+    }
+    state.zoneProps.forEach(function (p) {
+      if (!p.cut && inSplitFive(p.x, p.y, 0.25)) cutPropBySlash(p, now);
+    });
+    let hitQuiz = null;
+    let bestDist = Infinity;
+    state.zoneMonsters.forEach(function (m) {
+      if (m.defeated) return;
+      const extraR = m.isBoss ? (isFinalDarkBoss(m) ? 2.0 : (isGiantBossMonster(m) ? 1.45 : 0.65)) : 0.35;
+      if (inSplitFive(m.x, m.y, extraR)) {
+        const d = Math.hypot(m.x - bx, m.y - by);
+        if (m.noQuiz) {
+          hitMonsterByAttack(m, 0);
+          if (!m.defeated) m.stunUntil = now + 800;
+        } else if (d < bestDist) {
+          bestDist = d;
+          hitQuiz = m;
+        }
+      }
+    });
+    if (hitQuiz && !state.battle) hitMonsterByAttack(hitQuiz, 0);
+  }
+
   function triggerSwordSlash(customAngle) {
     const now = performance.now();
     if (now - state.lastSlashMs < 260) return;
@@ -4256,17 +4314,32 @@
 
     // 1.8 五院星輝秩序槍：第 1 段前方 6.5 格金藍貫穿星光束；第 2 段在終點爆開成象徵五院的五道雷射
     if (isFiveGun) {
+      if (!Array.isArray(state.fivePowerBursts)) state.fivePowerBursts = [];
+      state.fivePowerBursts.push({
+        angle: dirVec.angle,
+        dx: dirVec.dx,
+        dy: dirVec.dy,
+        originX: state.px,
+        originY: state.py,
+        burstX: state.px + dirVec.dx * 6.5,
+        burstY: state.py + dirVec.dy * 6.5,
+        bornMs: now,
+        splitMs: now + 260,
+        until: now + 720,
+        splitImpacted: false
+      });
       const beamRange5 = 6.5;
       const beamHalfWidth5 = 0.65;
-      function inFiveBeam(tx, ty) {
+      function inFiveBeam(tx, ty, extraR) {
+        const pad = Number(extraR || 0);
         const rx = tx - state.px;
         const ry = ty - state.py;
         const along = rx * dirVec.dx + ry * dirVec.dy;
         const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
-        return along > 0.2 && along <= beamRange5 && perp <= beamHalfWidth5;
+        return along > 0.2 && along <= beamRange5 + pad && perp <= beamHalfWidth5 + pad;
       }
       state.zoneProps.forEach(function (p) {
-        if (!p.cut && inFiveBeam(p.x, p.y)) {
+        if (!p.cut && inFiveBeam(p.x, p.y, 0.2)) {
           cutPropBySlash(p, now);
         }
       });
@@ -4274,7 +4347,8 @@
       let bestFiveDist = Infinity;
       state.zoneMonsters.forEach(function (m) {
         if (m.defeated) return;
-        if (inFiveBeam(m.x, m.y)) {
+        const extraR = m.isBoss ? (isFinalDarkBoss(m) ? 2.0 : (isGiantBossMonster(m) ? 1.45 : 0.65)) : 0.35;
+        if (inFiveBeam(m.x, m.y, extraR)) {
           const d = Math.hypot(m.x - state.px, m.y - state.py);
           if (m.noQuiz) {
             hitMonsterByAttack(m, 0);
@@ -4290,52 +4364,6 @@
         if (state.battle) return;
       }
     }
-
-  function executeFivePowerSplitImpact(sa, now) {
-    if (!sa) return;
-    AudioEngine.tone(880, 0.08, 'triangle', 0.09, 0);
-    AudioEngine.tone(1320, 0.14, 'sine', 0.08, 0.04);
-    const bx = sa.burstX;
-    const by = sa.burstY;
-    const rayLen = 2.6;
-    const rayHalfW = 0.55;
-    const rayDirs = [];
-    for (let i = 0; i < 5; i += 1) {
-      const ang = sa.angle + (i * Math.PI * 2) / 5;
-      rayDirs.push({ dx: Math.cos(ang), dy: Math.sin(ang) });
-    }
-    function inSplitFive(tx, ty) {
-      const rx = tx - bx;
-      const ry = ty - by;
-      if (Math.hypot(rx, ry) <= 0.85) return true;
-      for (let i = 0; i < 5; i += 1) {
-        const d = rayDirs[i];
-        const along = rx * d.dx + ry * d.dy;
-        const perp = Math.abs(rx * d.dy - ry * d.dx);
-        if (along > 0.1 && along <= rayLen && perp <= rayHalfW) return true;
-      }
-      return false;
-    }
-    state.zoneProps.forEach(function (p) {
-      if (!p.cut && inSplitFive(p.x, p.y)) cutPropBySlash(p, now);
-    });
-    let hitQuiz = null;
-    let bestDist = Infinity;
-    state.zoneMonsters.forEach(function (m) {
-      if (m.defeated) return;
-      if (inSplitFive(m.x, m.y)) {
-        const d = Math.hypot(m.x - bx, m.y - by);
-        if (m.noQuiz) {
-          hitMonsterByAttack(m, 0);
-          if (!m.defeated) m.stunUntil = now + 800;
-        } else if (d < bestDist) {
-          bestDist = d;
-          hitQuiz = m;
-        }
-      }
-    });
-    if (hitQuiz && !state.battle) hitMonsterByAttack(hitQuiz, 0);
-  }
 
     // 1.7 秩序警棍：前方 1 格近戰藍紅秩序光波（非遠距），橫掃面前 1 格小怪與草叢木箱並附加緩速
     if (isPoliceBaton) {
@@ -5619,16 +5647,16 @@
     }
 
     // 9.65 五院星輝秩序槍：第 1 段前方 6.5 格金藍貫穿星光束 → 第 2 段終點爆開成五道五院星輝雷射
-    if (state.slashAnim && state.slashAnim.isFiveBeam && nowMs < state.slashAnim.until) {
-      const sa5 = state.slashAnim;
-      const ox5 = Math.round(((sa5.originX != null ? sa5.originX : state.px) - camX) * DRAW_TILE + DRAW_TILE / 2);
-      const oy5 = Math.round(((sa5.originY != null ? sa5.originY : state.py) - camY) * DRAW_TILE + DRAW_TILE / 2);
-      const bx5 = Math.round(((sa5.burstX != null ? sa5.burstX : (state.px + sa5.dx * 6.5)) - camX) * DRAW_TILE + DRAW_TILE / 2);
-      const by5 = Math.round(((sa5.burstY != null ? sa5.burstY : (state.py + sa5.dy * 6.5)) - camY) * DRAW_TILE + DRAW_TILE / 2);
+    (state.fivePowerBursts || []).forEach(function (sa5) {
+      if (!sa5 || nowMs >= sa5.until) return;
+      const ox5 = Math.round((sa5.originX - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const oy5 = Math.round((sa5.originY - camY) * DRAW_TILE + DRAW_TILE / 2);
+      const bx5 = Math.round((sa5.burstX - camX) * DRAW_TILE + DRAW_TILE / 2);
+      const by5 = Math.round((sa5.burstY - camY) * DRAW_TILE + DRAW_TILE / 2);
       const gemColors = ['#EF4444', '#38BDF8', '#34D399', '#FACC15', '#A78BFA'];
       ctx.save();
 
-      if (nowMs < (sa5.splitMs || sa5.until)) {
+      if (nowMs < sa5.splitMs) {
         const p1 = Math.min(1, Math.max(0, (nowMs - sa5.bornMs) / Math.max(1, (sa5.splitMs || sa5.until) - sa5.bornMs)));
         const beamLen5 = DRAW_TILE * 6.5 * Math.min(1, p1 * 1.45);
         const ex5 = ox5 + sa5.dx * beamLen5;
@@ -5729,7 +5757,7 @@
         }
       }
       ctx.restore();
-    }
+    });
 
     // 9.7 秩序警棍前方 1 格藍紅光波（近戰光波，非遠距）
     if (state.slashAnim && state.slashAnim.isBatonWave && nowMs < state.slashAnim.until) {
