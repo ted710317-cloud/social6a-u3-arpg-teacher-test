@@ -2791,7 +2791,7 @@
       const activeHeroId = (state.heroBuild && state.heroBuild.heroId) || 'zhen';
       syncActiveHeroEquippedRef();
       const cardsHtml = eqs.map(function (eq) {
-        const owned = state.inventory.indexOf(eq.id) !== -1;
+        const owned = !!window.U3_TEST_MODE || state.inventory.indexOf(eq.id) !== -1;
         const equipped = state.equipped[eq.slot] === eq.id;
         const holder = getEquipHolder(eq.id);
         const lockedByOther = !!(holder && holder !== activeHeroId);
@@ -2805,7 +2805,7 @@
           : (lockedByOther
             ? ('🔒 ' + escapeHtml(holderName) + ' 裝備中（須先卸下）')
             : (owned
-              ? '✅ 已擁有'
+              ? (state.inventory.indexOf(eq.id) !== -1 ? '✅ 已擁有' : '🧪 測試版全開放')
               : (eq.bossDropOnly ? ('🔒 僅限擊敗「' + escapeHtml((listFromCollection(getContent().BOSSES).find(function (b) { return b.id === getBossForExclusiveEquip(eq.id); }) || {}).name || '守護魔王') + '」掉落（商店買不到）') : ('🪙 ' + eq.price + ' 金幣'))));
         const actionBtn = equipped
           ? '<button type="button" class="dq-btn" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-unequip-id="' + escapeHtml(eq.id) + '" data-unequip-slot="' + escapeHtml(eq.slot) + '">卸下</button>'
@@ -7633,7 +7633,10 @@
           state.coins -= eq.price;
           if (state.inventory.indexOf(eq.id) === -1) state.inventory.push(eq.id);
           if (!holder || holder === curHeroId) {
-            state.equipped[eq.slot] = eq.id;
+            if (window.U3_TEST_MODE && state.inventory.indexOf(eq.id) === -1) {
+            state.inventory.push(eq.id);
+          }
+          state.equipped[eq.slot] = eq.id;
             state.hp = Math.min(getMaxHp(), state.hp + Number(eq.hpBonus || 0));
           }
           composeHeroSprites();
@@ -7665,6 +7668,9 @@
           if (holder && holder !== curHeroId) {
             showToast('🔒 此裝備目前由「' + getHeroShortName(holder) + '」穿戴中，須先卸下才能裝備！');
             return;
+          }
+          if (window.U3_TEST_MODE && state.inventory.indexOf(eq.id) === -1) {
+            state.inventory.push(eq.id);
           }
           state.equipped[eq.slot] = eq.id;
           state.hp = Math.min(getMaxHp(), state.hp);
