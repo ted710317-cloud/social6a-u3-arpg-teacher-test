@@ -650,7 +650,7 @@
       if (onReady) onReady(img);
     };
     const needBust = (src.indexOf('assets/sprites/equip/') === 0 || src.indexOf('assets/sprites/heroes/zhen_nocape') === 0) && src.indexOf('?') === -1;
-    img.src = needBust ? (src + '?v=20261220') : src;
+    img.src = needBust ? (src + '?v=20261220b') : src;
     return img;
   }
 
