@@ -9501,6 +9501,32 @@
         showToast('🧪 已切換至 ' + (getZoneDef(zid).name || zid));
         setTestMenuOpen(false);
         blurActiveControl();
+      } else if (target.hasAttribute('data-test-hell') && window.U3_TEST_MODE) {
+        ensureTestSandboxStarted();
+        closeModal();
+        const raw = target.getAttribute('data-test-hell');
+        const nextTier = raw === 'next' ? Math.max(1, (state.hellTier || 0) + 1) : Math.max(0, parseInt(raw, 10) || 0);
+        state.hellTier = nextTier;
+        state.bossShieldUnlockedZone = {};
+        state.bossBurstUsedIds = {};
+        state.hp = getMaxHp();
+        state.magic = 100;
+        const curZoneId = state.zoneId || 'zone_1_energy';
+        const curZDef = getZoneDef(curZoneId);
+        if (nextTier > 0 && curZDef && curZDef.bossId) {
+          state.defeatedBosses = (state.defeatedBosses || []).filter(function (id) { return id !== curZDef.bossId; });
+        }
+        enterZone(curZoneId, 'spawn');
+        updateHud();
+        saveProgress(true);
+        if (nextTier === 0) {
+          showToast('🌿 已切換回【普通模式】並重生本區！');
+        } else {
+          const extraCnt = curZoneId === 'zone_final_boss' ? 0 : Math.min(12, nextTier * 2);
+          showToast('🔥 已切換至【地獄級 ' + nextTier + '】！本區已額外生成 +' + extraCnt + ' 隻新小怪並重生強化魔王！');
+        }
+        setTestMenuOpen(false);
+        blurActiveControl();
       }
       else if (id === 'modalCloseBtn') closeModal();
       else if (id === 'enterHellModeBtn' || id === 'openHellFromWarpBtn') enterHellMode((state.hellTier || 0) + 1);
