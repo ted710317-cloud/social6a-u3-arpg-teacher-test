@@ -327,6 +327,8 @@
     hellFxAnims: [],
     d2Hydras: [],
     d2InfernoDragon: null,
+    d2LifeStealHearts: [],
+    d2HealGlowUntil: 0,
     d2OculusCdUntil: 0,
     d2FreezeCdMap: {},
     d2SchaeferStunCdMap: {},
@@ -899,7 +901,7 @@
       src.indexOf('assets/sprites/monsters/boss_') === 0 ||
       src.indexOf('assets/portraits/boss_') === 0
     ) && src.indexOf('?') === -1;
-    return needBust ? (src + '?v=20261223d') : src;
+    return needBust ? (src + '?v=20261223e') : src;
   }
 
   function loadImageCached(src, onReady) {
@@ -1486,6 +1488,15 @@
     }
   }
 
+  function spawnD2LifeStealHeart(fromX, fromY, healAmt, nowMs) {
+    if (!Array.isArray(state.d2LifeStealHearts)) state.d2LifeStealHearts = [];
+    spawnFloatText(fromX, fromY - 0.65, '❤️', '#FB7185');
+    state.d2LifeStealHearts.push({
+      x0: fromX, y0: fromY, bornMs: nowMs, durMs: 480, healAmt: healAmt || 2, arrived: false
+    });
+    state.d2HealGlowUntil = Math.max(state.d2HealGlowUntil || 0, nowMs + 560);
+  }
+
   function executeD2WeaponQ(kind, now) {
     const dirVec = {
       up: { dx: 0, dy: -1, angle: -Math.PI / 2 },
@@ -1539,22 +1550,23 @@
     } else if (kind === 'chain') {
       spawnHellFxAnim('fx_d2_chain_lightning', state.px, state.py, 3.0, 560, 0);
       if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
-      let prevX = state.px;
-      let prevY = state.py;
+      const pts = [{ x: state.px, y: state.py }];
       (state.zoneMonsters || []).forEach(function (m) {
         if (m.defeated || !m.noQuiz) return;
         if (Math.hypot(m.x - state.px, m.y - state.py) > 4.0) return;
-        state.chainLightningAnims.push({ x0: prevX, y0: prevY, x1: m.x, y1: m.y, bornMs: now, until: now + 280 });
-        prevX = m.x; prevY = m.y;
+        pts.push({ x: m.x, y: m.y });
         applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 0.8)), true, '⚡');
       });
       (state.zoneMonsters || []).forEach(function (m) {
         if (m.defeated || !m.isBoss) return;
         if (Math.hypot(m.x - state.px, m.y - state.py) > 4.2) return;
         if (getBossShieldStatus(m).shielded) { handleBlockedBossShield(m); return; }
-        state.chainLightningAnims.push({ x0: prevX, y0: prevY, x1: m.x, y1: m.y, bornMs: now, until: now + 320 });
+        pts.push({ x: m.x, y: m.y });
         applySetQBossDamage(m, 30, '⚡ 天雷連鎖');
       });
+      if (pts.length > 1) {
+        state.chainLightningAnims.push({ points: pts, bornMs: now, until: now + 380 });
+      }
       showToast('⚡ 雷霆連鎖杖・天雷連鎖！');
     } else if (kind === 'windforce') {
       spawnHellFxAnim('fx_d2_hurricane_arrow', state.px + dirVec.dx * 2.4, state.py + dirVec.dy * 2.4, 2.6, 540, dirVec.angle);
@@ -2320,6 +2332,8 @@
     state.hellFxAnims = [];
     state.d2Hydras = [];
     state.d2InfernoDragon = null;
+    state.d2LifeStealHearts = [];
+    state.d2HealGlowUntil = 0;
     state.d2FreezeCdMap = {};
     state.d2SchaeferStunCdMap = {};
     state.waterWaves = [];
@@ -3789,10 +3803,11 @@
         if (hasD2Skill('d2_chain_staff')) {
           const ratios = [0.6, 0.45, 0.35, 0.25];
           const hitChain = [];
+          const pts = [{ x: mon.x, y: mon.y }];
           let curX = mon.x; let curY = mon.y;
           if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
           for (let ci = 0; ci < ratios.length; ci += 1) {
-            let bestM = null; let bestD = 2.5;
+            let bestM = null; let bestD = 2.8;
             (state.zoneMonsters || []).forEach(function (om) {
               if (om.defeated || !om.noQuiz || hitChain.indexOf(om) !== -1) return;
               const d = Math.hypot(om.x - curX, om.y - curY);
@@ -3800,9 +3815,12 @@
             });
             if (!bestM) break;
             hitChain.push(bestM);
-            state.chainLightningAnims.push({ x0: curX, y0: curY, x1: bestM.x, y1: bestM.y, bornMs: nowD2, until: nowD2 + 240 });
+            pts.push({ x: bestM.x, y: bestM.y });
             curX = bestM.x; curY = bestM.y;
             applyDamageAndKnockbackToMonster(bestM, Math.max(1, Math.round(d2Atk * ratios[ci])), true, '⚡');
+          }
+          if (pts.length > 1) {
+            state.chainLightningAnims.push({ points: pts, bornMs: nowD2, until: nowD2 + 320 });
           }
         }
         if (hasD2Skill('d2_botd')) {
@@ -3810,7 +3828,7 @@
           mon.poisonUntil = nowD2 + 5000;
           mon.poisonDmgPerSec = 8;
           mon.lastPoisonTickMs = nowD2;
-          spawnFloatText(state.px, state.py - 0.85, '☠️ +3 ❤️', '#84CC16');
+          spawnD2LifeStealHeart(mon.x, mon.y, 3, nowD2);
           spawnFloatText(mon.x, mon.y - 0.85, '☠️ 死亡劇毒 5s!', '#84CC16');
         }
         if (hasD2Skill('d2_titan') && Math.random() < 0.25) {
@@ -5777,15 +5795,40 @@
       }
     });
 
-    // 3.6 炎龍召喚杖：地面小火龍 AI（最多 2 隻、存在 4 秒、每 0.8 秒噴火攻擊最近免答題小怪，對 Boss/答題怪無傷）＋ Q 地獄火龍盤旋
+    // 3.6 炎龍召喚杖：地面炎龍 AI（最多 2 隻、存在 2 秒、期間每 0.75 秒朝最近免答題小怪噴火，滿 2 秒爆開射出十字四方 4 顆大火球）＋ Q 地獄火龍盤旋
     if (Array.isArray(state.d2Hydras) && state.d2Hydras.length > 0) {
-      const hAtk = Math.max(1, Math.round(getBaseAtk() * 0.3));
+      const hAtk = Math.max(1, Math.round(getBaseAtk() * 0.35));
+      const hBurstAtk = Math.max(1, Math.round(getBaseAtk() * 0.55));
       for (let hi = state.d2Hydras.length - 1; hi >= 0; hi -= 1) {
         const hy = state.d2Hydras[hi];
-        if (nowMs >= hy.until) { state.d2Hydras.splice(hi, 1); continue; }
-        if (nowMs - (hy.lastShootMs || 0) >= 800) {
+        if (nowMs >= hy.until) {
+          state.d2Hydras.splice(hi, 1);
+          spawnHellFxAnim('fx_d2_fire_dragon', hy.x, hy.y, 1.55, 340, 0);
+          if (!Array.isArray(state.grenadeBlasts)) state.grenadeBlasts = [];
+          state.grenadeBlasts.push({
+            x: hy.x, y: hy.y, radius: 1.4, bornMs: nowMs, until: nowMs + 320,
+            fillColor: 'rgba(249, 115, 22, 0.32)', strokeColor: '#FDBA74'
+          });
+          [0, Math.PI / 2, Math.PI, -Math.PI / 2].forEach(function (angB) {
+            state.projectiles.push({
+              x: hy.x + Math.cos(angB) * 0.28,
+              y: hy.y + Math.sin(angB) * 0.28,
+              vx: Math.cos(angB) * 10.5,
+              vy: Math.sin(angB) * 10.5,
+              angle: angB,
+              kind: 'd2_hydra_burst_fire',
+              color: '#F97316',
+              dmgOverride: hBurstAtk,
+              noQuizOnly: true,
+              distLeft: 3.5,
+              bornMs: nowMs
+            });
+          });
+          continue;
+        }
+        if (nowMs - (hy.lastShootMs || 0) >= 750) {
           let nearest = null;
-          let bestD = 2.5;
+          let bestD = 3.0;
           (state.zoneMonsters || []).forEach(function (m) {
             if (m.defeated || !m.noQuiz) return;
             const d = Math.hypot(m.x - hy.x, m.y - hy.y);
@@ -5804,7 +5847,7 @@
               color: '#F97316',
               dmgOverride: hAtk,
               noQuizOnly: true,
-              distLeft: 2.6,
+              distLeft: 3.2,
               bornMs: nowMs
             });
           }
@@ -5932,7 +5975,7 @@
         if (jBattle) break;
         continue;
       }
-      if (pr.kind === 'd2_ice_arrow' || pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_titan_fan' || pr.kind === 'd2_hydra_fire') {
+      if (pr.kind === 'd2_ice_arrow' || pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_titan_fan' || pr.kind === 'd2_hydra_fire' || pr.kind === 'd2_hydra_burst_fire' || pr.kind === 'd2_quake_wave') {
         const stepDist = Math.hypot(pr.vx, pr.vy) * dt;
         pr.x += pr.vx * dt;
         pr.y += pr.vy * dt;
@@ -5951,9 +5994,14 @@
           if (!pr.hitSet) pr.hitSet = [];
           pr.hitSet.push(m);
           if (m.noQuiz) {
-            const ratio = pr.kind === 'd2_ice_arrow' ? 0.35 : (pr.kind === 'd2_wind_arrow' ? 0.7 : (pr.kind === 'd2_titan_fan' ? 0.9 : 0.3));
+            const ratio = pr.kind === 'd2_ice_arrow' ? 0.35 : (pr.kind === 'd2_wind_arrow' ? 0.7 : (pr.kind === 'd2_titan_fan' ? 0.9 : (pr.kind === 'd2_quake_wave' ? 0.65 : (pr.kind === 'd2_hydra_burst_fire' ? 0.55 : 0.35))));
             const dmgVal = pr.dmgOverride || Math.max(1, Math.round(getBaseAtk() * ratio));
-            applyDamageAndKnockbackToMonster(m, dmgVal, pr.kind === 'd2_wind_arrow', pr.kind === 'd2_ice_arrow' ? '❄️' : (pr.kind === 'd2_hydra_fire' ? '🔥' : '⚡'));
+            const iconTxt = pr.kind === 'd2_ice_arrow' ? '❄️' : (pr.kind === 'd2_quake_wave' ? '🔨⚡' : ((pr.kind === 'd2_hydra_fire' || pr.kind === 'd2_hydra_burst_fire') ? '🔥' : '⚡'));
+            const doKnock = (pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_quake_wave' || pr.kind === 'd2_hydra_burst_fire');
+            applyDamageAndKnockbackToMonster(m, dmgVal, doKnock, iconTxt);
+            if (pr.kind === 'd2_quake_wave' && !m.defeated) {
+              m.stunUntil = Math.max(m.stunUntil || 0, nowMs + 250);
+            }
             if (pr.kind === 'd2_ice_arrow' && !m.defeated && Math.random() < 0.25) {
               m.frozenUntil = nowMs + 1000;
               m.stunUntil = Math.max(m.stunUntil || 0, nowMs + 1000);
@@ -5966,6 +6014,7 @@
             }
           } else if (!pr.noQuizOnly) {
             hitMonsterByAttack(m, 0);
+            if (pr.kind === 'd2_quake_wave') pr.distLeft = -1;
             if (state.battle) d2Battle = true;
           }
           if (!pr.piercing) pr.distLeft = -1;
@@ -6623,6 +6672,12 @@
     } else if (isD2Grandfather) {
       if (now - (state.d2LastSlashMs || 0) < 350) return;
       state.d2LastSlashMs = now;
+    } else if (isD2Schaefer) {
+      if (now - (state.d2LastSlashMs || 0) < 450) return;
+      state.d2LastSlashMs = now;
+    } else if (isD2Chain) {
+      if (now - (state.d2LastSlashMs || 0) < 280) return;
+      state.d2LastSlashMs = now;
     }
     const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
     const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff' || wId === 'eq_wpn_police_baton' || wId === 'eq_wpn_five_power_gun' || wId === 'eq_wpn_hell_boomerang' || wId === 'eq_wpn_hell_grenade' || wId === 'eq_wpn_hell_chain_staff' || wId === 'eq_wpn_flame_sword' || wId === 'eq_wpn_vine_chain' || wId === 'eq_wpn_tide_spear' || wId === 'eq_wpn_rock_guandao' || wId === 'eq_wpn_hell_incense_sword' || wId === 'eq_wpn_hell_judgment_staff' || wId === 'eq_wpn_hell_rights_sword' || wId === 'eq_wpn_hell_abacus' || wId === 'eq_wpn_hell_gavel' || wId.indexOf('eq_wpn_d2_') === 0) ? wId : 'starter');
@@ -6937,68 +6992,126 @@
     }
 
     // 2. 近戰砍中巡邏怪物／Boss（免答題怪直接揮砍扣血＋擊退；答題怪觸發 QUIZ_FREEZE）
-    if (!isEarthStaff && !isOrderStaff && !isFiveGun && !isPoliceBaton && !isHellBoomerang && !isHellGrenade && !isHellChainStaff && !isVineChain && !isTideSpear && !isRockGuandao && !isD2Buriza && !isD2Windforce && !isD2Titan && !isD2Grandfather) {
+    if (!isEarthStaff && !isOrderStaff && !isFiveGun && !isPoliceBaton && !isHellBoomerang && !isHellGrenade && !isHellChainStaff && !isVineChain && !isTideSpear && !isRockGuandao && !isD2Buriza && !isD2Windforce && !isD2Titan && !isD2Grandfather && !isD2Chain) {
       const hitMon = state.zoneMonsters.find(function (m) {
         if (m.defeated) return false;
         return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
       });
       if (hitMon) {
-        if (isD2Chain && hitMon.noQuiz) {
-          const ratios = [0.6, 0.45, 0.35, 0.25];
-          const chained = [hitMon];
-          let curM = hitMon;
-          const baseAtkD2 = getBaseAtk();
-          if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
-          applyDamageAndKnockbackToMonster(hitMon, Math.max(1, Math.round(baseAtkD2 * ratios[0])), true, '⚡');
-          for (let ci = 1; ci < ratios.length; ci += 1) {
-            let nextM = null; let bestD = 2.0;
-            state.zoneMonsters.forEach(function (cand) {
-              if (cand.defeated || !cand.noQuiz || chained.indexOf(cand) !== -1) return;
-              const d = Math.hypot(cand.x - curM.x, cand.y - curM.y);
-              if (d <= bestD) { bestD = d; nextM = cand; }
-            });
-            if (!nextM) break;
-            chained.push(nextM);
-            state.chainLightningAnims.push({ x0: curM.x, y0: curM.y, x1: nextM.x, y1: nextM.y, bornMs: now, until: now + 240 });
-            applyDamageAndKnockbackToMonster(nextM, Math.max(1, Math.round(baseAtkD2 * ratios[ci])), true, '⚡');
-            curM = nextM;
-          }
-        } else {
-          hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
-        }
+        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
         if (isD2Botd && hitMon.noQuiz) {
           state.d2BotdHealTimes = (state.d2BotdHealTimes || []).filter(function (t) { return now - t < 1000; });
           if (state.d2BotdHealTimes.length < 2) {
             state.d2BotdHealTimes.push(now);
             state.hp = Math.min(getMaxHp(), state.hp + 2);
-            spawnFloatText(state.px, state.py - 0.8, '☠️ +2 ❤️', '#84CC16');
+            spawnD2LifeStealHeart(hitMon.x, hitMon.y, 2, now);
             updateHud();
+          }
+          if (!hitMon.defeated) {
+            hitMon.poisonUntil = now + 5000;
+            hitMon.poisonDmgPerSec = 8;
+            hitMon.lastPoisonTickMs = now;
+            spawnFloatText(hitMon.x, hitMon.y - 0.9, '☠️ 劇毒!', '#84CC16');
           }
         }
         if (isD2Alibaba && hitMon.noQuiz && Math.random() < 0.15) {
           spawnDrop(hitMon.x, hitMon.y, 'coin', Math.max(1, Math.round(2 * getCoinMultiplier())));
-        }
-        if (isD2Schaefer && hitMon.noQuiz && Math.random() < 0.20) {
-          const sDmg = Math.max(1, Math.round(getBaseAtk() * 0.4));
-          state.zoneMonsters.forEach(function (om) {
-            if (!om.defeated && om.noQuiz && Math.hypot(om.x - hitMon.x, om.y - hitMon.y) <= 1.2) {
-              applyDamageAndKnockbackToMonster(om, sDmg, true, '🔨');
-            }
-          });
         }
         if (state.battle) return;
         if (!hitMon.noQuiz) return;
       }
     }
 
-    // 2.5 暗黑傳說武器普攻特效（布理薩 / 炎龍召喚 / 風之力 / 祖父巨劍 / 泰坦標槍）
+    // 2.5 暗黑傳說武器普攻特效（布理薩 / 炎龍召喚 / 雷霆連鎖 / 史恰佛地震波 / 風之力 / 祖父巨劍 / 泰坦標槍）
     if (isD2Hydra) {
       if (!Array.isArray(state.d2Hydras)) state.d2Hydras = [];
       const zDimsH = window.U3_MAPS.getZoneDims(state.zoneId);
       const hx = Math.max(1, Math.min(zDimsH.w - 2, state.px + dirVec.dx * 1.5));
       const hy = Math.max(1, Math.min(zDimsH.h - 2, state.py + dirVec.dy * 1.5));
       if (state.d2Hydras.length >= 2) state.d2Hydras.shift();
-      state.d2Hydras.push({ x: hx, y: hy, bornMs: now, until: now + 4000, lastShootMs: now - 500 });
+      state.d2Hydras.push({ x: hx, y: hy, bornMs: now, until: now + 2000, lastShootMs: now - 200 });
+    } else if (isD2Schaefer) {
+      const slamX = state.px + dirVec.dx * 0.7;
+      const slamY = state.py + dirVec.dy * 0.7;
+      spawnHellFxAnim('fx_d2_thunder_hammer', slamX, slamY, 1.3, 280, 0);
+      const perpDirs = [
+        { dx: -dirVec.dy, dy: dirVec.dx },
+        { dx: dirVec.dy, dy: -dirVec.dx }
+      ];
+      perpDirs.forEach(function (pd) {
+        state.projectiles.push({
+          x: slamX,
+          y: slamY,
+          vx: pd.dx * 10.5,
+          vy: pd.dy * 10.5,
+          angle: Math.atan2(pd.dy, pd.dx),
+          kind: 'd2_quake_wave',
+          color: '#FACC15',
+          piercing: true,
+          hitSet: [],
+          distLeft: 3.5,
+          bornMs: now
+        });
+      });
+    } else if (isD2Chain) {
+      if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
+      (state.zoneProps || []).forEach(function (p) {
+        if (p.cut) return;
+        const rx = p.x - state.px; const ry = p.y - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        if (along > 0 && along <= 3.0 && perp <= 0.65) cutPropBySlash(p, now);
+      });
+      let firstHit = null; let bestAlong = Infinity;
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        const rx = m.x - state.px; const ry = m.y - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        const pad = m.isBoss ? 0.5 : 0.25;
+        if (along <= 0.05 || along > 4.0 + pad || perp > 0.85 + pad) return;
+        if (along < bestAlong) { bestAlong = along; firstHit = m; }
+      });
+      if (!firstHit) {
+        state.chainLightningAnims.push({
+          points: [
+            { x: state.px, y: state.py },
+            { x: state.px + dirVec.dx * 2.5, y: state.py + dirVec.dy * 2.5 }
+          ],
+          bornMs: now,
+          until: now + 260
+        });
+      } else if (!firstHit.noQuiz) {
+        state.chainLightningAnims.push({
+          points: [{ x: state.px, y: state.py }, { x: firstHit.x, y: firstHit.y }],
+          bornMs: now,
+          until: now + 320
+        });
+        hitMonsterByAttack(firstHit, 0);
+        if (state.battle) return;
+      } else {
+        const ratios = [0.6, 0.45, 0.35, 0.25];
+        const chained = [firstHit];
+        const pts = [{ x: state.px, y: state.py }, { x: firstHit.x, y: firstHit.y }];
+        let curM = firstHit;
+        const baseAtkD2 = getBaseAtk();
+        applyDamageAndKnockbackToMonster(firstHit, Math.max(1, Math.round(baseAtkD2 * ratios[0])), true, '⚡');
+        spawnHellFxAnim('fx_d2_chain_lightning', firstHit.x, firstHit.y, 1.0, 260, 0);
+        for (let ci = 1; ci < ratios.length; ci += 1) {
+          let nextM = null; let bestD = 2.8;
+          (state.zoneMonsters || []).forEach(function (cand) {
+            if (cand.defeated || !cand.noQuiz || chained.indexOf(cand) !== -1) return;
+            const d = Math.hypot(cand.x - curM.x, cand.y - curM.y);
+            if (d <= bestD) { bestD = d; nextM = cand; }
+          });
+          if (!nextM) break;
+          chained.push(nextM);
+          pts.push({ x: nextM.x, y: nextM.y });
+          applyDamageAndKnockbackToMonster(nextM, Math.max(1, Math.round(baseAtkD2 * ratios[ci])), true, '⚡');
+          curM = nextM;
+        }
+        state.chainLightningAnims.push({ points: pts, bornMs: now, until: now + 340 });
+      }
     } else if (isD2Buriza) {
       for (let bi = -2; bi <= 2; bi += 1) {
         const ang = dirVec.angle + bi * (Math.PI / 12);
@@ -7968,6 +8081,29 @@
         ctx.stroke();
         ctx.restore();
       }
+      if (m.poisonUntil && nowMs < m.poisonUntil) {
+        ctx.save();
+        const pRad = DRAW_TILE * (isGiantBoss ? 0.90 : 0.46);
+        const pcx = mx + DRAW_TILE / 2;
+        const pcy = my + DRAW_TILE / 2;
+        ctx.fillStyle = 'rgba(132, 204, 22, 0.22)';
+        ctx.strokeStyle = '#84CC16';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(pcx, pcy, pRad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        for (let bpi = 0; bpi < 3; bpi += 1) {
+          const bpPhase = ((nowMs * 0.0018 + bpi * 0.33) % 1);
+          const bx = pcx + (bpi - 1) * 14 + Math.sin(nowMs * 0.006 + bpi) * 4;
+          const by = pcy + 14 - bpPhase * 34;
+          ctx.fillStyle = 'rgba(190, 242, 100, ' + (0.9 * (1 - bpPhase)).toFixed(2) + ')';
+          ctx.beginPath();
+          ctx.arc(bx, by, 3.5 + (1 - bpPhase) * 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
       ctx.save();
       if (isPhantomMonster(m)) {
         ctx.globalAlpha = 0.62;
@@ -8393,28 +8529,30 @@
         if (wImg) ctx.drawImage(wImg, -48, -56, 96, 96);
         ctx.restore();
       } else {
+        const isBotdSwing = sa.weaponKey === 'eq_wpn_d2_botd';
         const curAngle = (sa.angle - 1.15) + p * 2.2;
         ctx.save();
         ctx.globalAlpha = 1 - p * 0.45;
         ctx.strokeStyle = sa.color;
-        ctx.lineWidth = (sa.isDragonFlame ? 18 : 14) * (1 - p * 0.35);
+        ctx.lineWidth = ((sa.isDragonFlame ? 18 : 14) + (isBotdSwing ? 4 : 0)) * (1 - p * 0.35);
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.arc(cx, cy, (sa.isDragonFlame ? 62 : 56) + p * 14, sa.angle - 1.1, curAngle + 0.15);
+        ctx.arc(cx, cy, (sa.isDragonFlame ? 62 : 56) + (isBotdSwing ? 10 : 0) + p * 14, sa.angle - 1.1, curAngle + 0.15);
         ctx.stroke();
         ctx.strokeStyle = sa.secondaryColor || (sa.isDragonFlame ? '#FCA5A5' : '#FFFFFF');
-        ctx.lineWidth = sa.isDragonFlame ? 5.5 : 4.5;
+        ctx.lineWidth = (sa.isDragonFlame ? 5.5 : 4.5) + (isBotdSwing ? 1.5 : 0);
         ctx.beginPath();
-        ctx.arc(cx, cy, (sa.isDragonFlame ? 66 : 60) + p * 14, sa.angle - 0.9, curAngle + 0.15);
+        ctx.arc(cx, cy, (sa.isDragonFlame ? 66 : 60) + (isBotdSwing ? 10 : 0) + p * 14, sa.angle - 0.9, curAngle + 0.15);
         ctx.stroke();
         ctx.restore();
 
-        // 實體武器圖檔（96x96 預設朝上，握把位於 (48, 84)）
+        // 實體武器圖檔（96x96 預設朝上，握把位於 (48, 84)；死亡呼吸巨劍放大為 124x124）
         ctx.save();
         ctx.translate(cx + Math.cos(curAngle) * 14, cy + Math.sin(curAngle) * 14);
         ctx.rotate(curAngle + Math.PI / 2);
         if (wImg) {
-          ctx.drawImage(wImg, -48, -84, 96, 96);
+          if (isBotdSwing) ctx.drawImage(wImg, -62, -108, 124, 124);
+          else ctx.drawImage(wImg, -48, -84, 96, 96);
         } else {
           ctx.fillStyle = sa.color;
           ctx.fillRect(-5, -62, 10, 50);
@@ -9167,14 +9305,53 @@
         ctx.shadowBlur = 12;
         if (bImg) ctx.drawImage(bImg, -26, -26, 52, 52);
         else { ctx.strokeStyle = pr.color || '#10B981'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 1.4); ctx.stroke(); }
-      } else if (pr.kind === 'd2_ice_arrow' || pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_titan_fan' || pr.kind === 'd2_hydra_fire') {
+      } else if (pr.kind === 'd2_ice_arrow' || pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_titan_fan' || pr.kind === 'd2_hydra_fire' || pr.kind === 'd2_hydra_burst_fire' || pr.kind === 'd2_quake_wave') {
         ctx.rotate(pr.angle);
-        ctx.shadowColor = pr.color || '#7DD3FC';
-        ctx.shadowBlur = 10;
-        ctx.fillStyle = pr.color || '#7DD3FC';
         if (pr.kind === 'd2_hydra_fire') {
-          ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowColor = '#F97316';
+          ctx.shadowBlur = 14;
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.72)';
+          ctx.beginPath(); ctx.moveTo(-18, 0); ctx.lineTo(-4, -8); ctx.lineTo(-4, 8); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#F97316';
+          ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#FEF08A';
+          ctx.beginPath(); ctx.arc(2, 0, 5, 0, Math.PI * 2); ctx.fill();
+        } else if (pr.kind === 'd2_hydra_burst_fire') {
+          const pulseB = 1 + Math.sin((nowMs - pr.bornMs) * 0.03) * 0.12;
+          ctx.shadowColor = '#EA580C';
+          ctx.shadowBlur = 18;
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.55)';
+          ctx.beginPath(); ctx.moveTo(-28 * pulseB, 0); ctx.lineTo(-5, -13 * pulseB); ctx.lineTo(-5, 13 * pulseB); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#EA580C';
+          ctx.beginPath(); ctx.arc(0, 0, 15 * pulseB, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#F97316';
+          ctx.beginPath(); ctx.arc(2, 0, 10.5 * pulseB, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#FEF08A';
+          ctx.beginPath(); ctx.arc(4, 0, 5.5 * pulseB, 0, Math.PI * 2); ctx.fill();
+        } else if (pr.kind === 'd2_quake_wave') {
+          ctx.shadowColor = '#FACC15';
+          ctx.shadowBlur = 16;
+          ctx.fillStyle = 'rgba(217, 119, 6, 0.42)';
+          ctx.beginPath(); ctx.ellipse(-4, 0, 22, 26, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#D97706';
+          ctx.lineWidth = 9;
+          ctx.lineCap = 'round';
+          ctx.beginPath(); ctx.moveTo(-8, -24); ctx.lineTo(14, -8); ctx.lineTo(20, 0); ctx.lineTo(14, 8); ctx.lineTo(-8, 24); ctx.stroke();
+          ctx.strokeStyle = '#FACC15';
+          ctx.lineWidth = 5;
+          ctx.stroke();
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          ctx.strokeStyle = '#BAE6FD';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-12, -14); ctx.lineTo(0, -6); ctx.lineTo(-4, 2); ctx.lineTo(10, 12);
+          ctx.stroke();
         } else {
+          ctx.shadowColor = pr.color || '#7DD3FC';
+          ctx.shadowBlur = 10;
+          ctx.fillStyle = pr.color || '#7DD3FC';
           ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(-14, -6); ctx.lineTo(-9, 0); ctx.lineTo(-14, 6); ctx.closePath(); ctx.fill();
         }
       } else if (pr.kind === 'grenade') {
@@ -9415,9 +9592,9 @@
         const r = gb.radius * DRAW_TILE * (0.35 + 0.65 * p);
         ctx.save();
         ctx.globalAlpha = 1 - p;
-        ctx.fillStyle = 'rgba(74, 222, 128, 0.28)';
+        ctx.fillStyle = gb.fillColor || 'rgba(74, 222, 128, 0.28)';
         ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#BEF264';
+        ctx.strokeStyle = gb.strokeColor || '#BEF264';
         ctx.lineWidth = 4 * (1 - p) + 1;
         ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.stroke();
         ctx.restore();
@@ -9428,20 +9605,40 @@
         const cl = state.chainLightningAnims[ci];
         if (nowMs >= cl.until) { state.chainLightningAnims.splice(ci, 1); continue; }
         const p = Math.min(1, (nowMs - cl.bornMs) / Math.max(1, cl.until - cl.bornMs));
+        const ptsArr = cl.points || [];
         ctx.save();
-        ctx.globalAlpha = 1 - p;
+        ctx.globalAlpha = Math.max(0, 1 - p * 0.9);
         ctx.lineCap = 'round';
-        for (let i = 0; i < (cl.points || []).length - 1; i += 1) {
-          const x0 = Math.round((cl.points[i].x - camX) * DRAW_TILE + DRAW_TILE / 2);
-          const y0 = Math.round((cl.points[i].y - camY) * DRAW_TILE + DRAW_TILE / 2);
-          const x1 = Math.round((cl.points[i + 1].x - camX) * DRAW_TILE + DRAW_TILE / 2);
-          const y1 = Math.round((cl.points[i + 1].y - camY) * DRAW_TILE + DRAW_TILE / 2);
+        ctx.lineJoin = 'round';
+        ctx.shadowColor = '#38BDF8';
+        ctx.shadowBlur = 10;
+        for (let i = 0; i < ptsArr.length - 1; i += 1) {
+          const x0 = Math.round((ptsArr[i].x - camX) * DRAW_TILE + DRAW_TILE / 2);
+          const y0 = Math.round((ptsArr[i].y - camY) * DRAW_TILE + DRAW_TILE / 2);
+          const x1 = Math.round((ptsArr[i + 1].x - camX) * DRAW_TILE + DRAW_TILE / 2);
+          const y1 = Math.round((ptsArr[i + 1].y - camY) * DRAW_TILE + DRAW_TILE / 2);
+          const mx1 = x0 + (x1 - x0) * 0.33 + (Math.random() - 0.5) * 18;
+          const my1 = y0 + (y1 - y0) * 0.33 + (Math.random() - 0.5) * 18;
+          const mx2 = x0 + (x1 - x0) * 0.66 + (Math.random() - 0.5) * 18;
+          const my2 = y0 + (y1 - y0) * 0.66 + (Math.random() - 0.5) * 18;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0); ctx.lineTo(mx1, my1); ctx.lineTo(mx2, my2); ctx.lineTo(x1, y1);
           ctx.strokeStyle = '#38BDF8';
-          ctx.lineWidth = 7;
-          ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo((x0 + x1) / 2 + (Math.random() - 0.5) * 14, (y0 + y1) / 2 + (Math.random() - 0.5) * 14); ctx.lineTo(x1, y1); ctx.stroke();
-          ctx.strokeStyle = '#FEF08A';
-          ctx.lineWidth = 2.6;
+          ctx.lineWidth = 8.5 * (1 - p * 0.35);
           ctx.stroke();
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 3.6 * (1 - p * 0.35);
+          ctx.stroke();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        for (let vi = 1; vi < ptsArr.length; vi += 1) {
+          const vx = Math.round((ptsArr[vi].x - camX) * DRAW_TILE + DRAW_TILE / 2);
+          const vy = Math.round((ptsArr[vi].y - camY) * DRAW_TILE + DRAW_TILE / 2);
+          ctx.strokeStyle = '#E0F2FE';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.arc(vx, vy, 8 + p * 16, 0, Math.PI * 2); ctx.stroke();
         }
         ctx.restore();
       }
@@ -9610,13 +9807,36 @@
     if (Array.isArray(state.d2Hydras) && state.d2Hydras.length > 0) {
       const hImg = getLoadedImg((getArt().AURA_FX || {}).fx_d2_fire_dragon);
       state.d2Hydras.forEach(function (hy) {
-        const hx = (hy.x - camX) * DRAW_TILE + DRAW_TILE / 2;
-        const hyP = (hy.y - camY) * DRAW_TILE + DRAW_TILE / 2 + Math.sin(nowMs * 0.01) * 4;
+        const timeLeft = hy.until - nowMs;
+        const isAboutToBoom = timeLeft <= 500;
+        const boomProg = isAboutToBoom ? Math.min(1, (500 - Math.max(0, timeLeft)) / 500) : 0;
+        const scale = 1 + boomProg * 0.18;
+        const jitterX = isAboutToBoom ? (Math.random() - 0.5) * 6 : 0;
+        const jitterY = isAboutToBoom ? (Math.random() - 0.5) * 6 : 0;
+        const hx = (hy.x - camX) * DRAW_TILE + DRAW_TILE / 2 + jitterX;
+        const hyP = (hy.y - camY) * DRAW_TILE + DRAW_TILE / 2 + Math.sin(nowMs * 0.01) * 4 + jitterY;
+        const drawSz = 96 * scale;
         ctx.save();
-        ctx.fillStyle = 'rgba(249,115,22,0.28)';
-        ctx.beginPath(); ctx.ellipse(hx, hyP + 18, 22, 8, 0, 0, Math.PI * 2); ctx.fill();
-        if (hImg) ctx.drawImage(hImg, hx - 28, hyP - 28, 56, 56);
-        else { ctx.fillStyle = '#F97316'; ctx.beginPath(); ctx.arc(hx, hyP, 14, 0, Math.PI * 2); ctx.fill(); }
+        ctx.fillStyle = isAboutToBoom ? 'rgba(234, 88, 12, 0.45)' : 'rgba(249, 115, 22, 0.28)';
+        ctx.beginPath(); ctx.ellipse(hx, hyP + 32, 34 * scale, 12 * scale, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.save();
+        ctx.translate(hx, hyP + 26);
+        ctx.scale(1, 0.42);
+        ctx.rotate(nowMs * (isAboutToBoom ? 0.012 : 0.005));
+        ctx.strokeStyle = isAboutToBoom ? '#FEF08A' : '#F97316';
+        ctx.lineWidth = isAboutToBoom ? 5 : 3.5;
+        ctx.setLineDash([12, 8]);
+        ctx.beginPath(); ctx.arc(0, 0, 38 * scale, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+        if (isAboutToBoom) {
+          ctx.shadowColor = '#FEF08A';
+          ctx.shadowBlur = 22;
+        } else {
+          ctx.shadowColor = '#F97316';
+          ctx.shadowBlur = 10;
+        }
+        if (hImg) ctx.drawImage(hImg, hx - drawSz / 2, hyP - drawSz / 2, drawSz, drawSz);
+        else { ctx.fillStyle = '#F97316'; ctx.beginPath(); ctx.arc(hx, hyP, 26 * scale, 0, Math.PI * 2); ctx.fill(); }
         ctx.restore();
       });
     }
@@ -9630,6 +9850,57 @@
       ctx.shadowBlur = 16;
       if (dImg) ctx.drawImage(dImg, dxD - 42, dyD - 42, 84, 84);
       ctx.restore();
+    }
+    // 死亡呼吸巨劍：吸血回復飛心與主角回血微光
+    if (state.d2HealGlowUntil && nowMs < state.d2HealGlowUntil) {
+      const gp = Math.min(1, (state.d2HealGlowUntil - nowMs) / 560);
+      const hpxG = (state.px - camX) * DRAW_TILE + DRAW_TILE / 2;
+      const hpyG = (state.py - camY) * DRAW_TILE + DRAW_TILE / 2;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 113, 133, ' + (0.75 * gp).toFixed(3) + ')';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(hpxG, hpyG, 24 + (1 - gp) * 18, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(132, 204, 22, ' + (0.20 * gp).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(hpxG, hpyG, 28, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    if (Array.isArray(state.d2LifeStealHearts) && state.d2LifeStealHearts.length > 0) {
+      const drawMiniHeart = function (cxH, cyH, rH, fillC) {
+        ctx.beginPath();
+        ctx.moveTo(cxH, cyH + rH * 0.8);
+        ctx.bezierCurveTo(cxH - rH * 1.35, cyH - rH * 0.1, cxH - rH * 0.75, cyH - rH * 1.2, cxH, cyH - rH * 0.35);
+        ctx.bezierCurveTo(cxH + rH * 0.75, cyH - rH * 1.2, cxH + rH * 1.35, cyH - rH * 0.1, cxH, cyH + rH * 0.8);
+        ctx.closePath();
+        ctx.fillStyle = fillC;
+        ctx.fill();
+      };
+      for (let lhi = state.d2LifeStealHearts.length - 1; lhi >= 0; lhi -= 1) {
+        const ht = state.d2LifeStealHearts[lhi];
+        const p = (nowMs - ht.bornMs) / Math.max(1, ht.durMs || 480);
+        if (p >= 1) {
+          spawnFloatText(state.px, state.py - 0.95, '❤️ +' + (ht.healAmt || 2), '#FB7185');
+          state.d2LifeStealHearts.splice(lhi, 1);
+          continue;
+        }
+        const sx = (ht.x0 - camX) * DRAW_TILE + DRAW_TILE / 2;
+        const sy = (ht.y0 - camY) * DRAW_TILE + DRAW_TILE / 2 - 14;
+        const ex = (state.px - camX) * DRAW_TILE + DRAW_TILE / 2;
+        const ey = (state.py - camY) * DRAW_TILE + DRAW_TILE / 2 - 14;
+        const arcH = Math.sin(p * Math.PI) * 38;
+        const hxC = sx + (ex - sx) * p;
+        const hyC = sy + (ey - sy) * p - arcH;
+        ctx.save();
+        ctx.fillStyle = 'rgba(251, 113, 133, 0.55)';
+        const p1 = Math.max(0, p - 0.12);
+        const p2 = Math.max(0, p - 0.22);
+        ctx.beginPath(); ctx.arc(sx + (ex - sx) * p1, sy + (ey - sy) * p1 - Math.sin(p1 * Math.PI) * 38, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(sx + (ex - sx) * p2, sy + (ey - sy) * p2 - Math.sin(p2 * Math.PI) * 38, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.shadowColor = '#FB7185';
+        ctx.shadowBlur = 12;
+        drawMiniHeart(hxC, hyC, 9.5 + Math.sin(p * Math.PI) * 3, '#F43F5E');
+        drawMiniHeart(hxC, hyC - 1, 5.5, '#FDA4AF');
+        ctx.restore();
+      }
     }
 
     // 10.9 主角受擊衝擊波圈
