@@ -5795,9 +5795,10 @@
       }
     });
 
-    // 3.6 炎龍召喚杖：地面炎龍 AI（最多 2 隻、存在 2 秒、期間每 0.75 秒朝最近免答題小怪噴火，滿 2 秒爆開射出十字四方 4 顆大火球）＋ Q 地獄火龍盤旋
+    // 3.6 炎龍召喚杖：地面炎龍 AI（最多 2 隻、滿 2 隻需等舊龍滿 2 秒自然爆開；本體每 0.5 秒灼燒周圍 1.2 格內免答題小怪、每 0.75 秒噴追蹤火球、滿 2 秒爆開射出 8 方向大火球並可觸發答題小怪）＋ Q 地獄火龍盤旋
     if (Array.isArray(state.d2Hydras) && state.d2Hydras.length > 0) {
       const hAtk = Math.max(1, Math.round(getBaseAtk() * 0.35));
+      const hBurnAtk = Math.max(1, Math.round(getBaseAtk() * 0.45));
       const hBurstAtk = Math.max(1, Math.round(getBaseAtk() * 0.55));
       for (let hi = state.d2Hydras.length - 1; hi >= 0; hi -= 1) {
         const hy = state.d2Hydras[hi];
@@ -5809,7 +5810,8 @@
             x: hy.x, y: hy.y, radius: 1.4, bornMs: nowMs, until: nowMs + 320,
             fillColor: 'rgba(249, 115, 22, 0.32)', strokeColor: '#FDBA74'
           });
-          [0, Math.PI / 2, Math.PI, -Math.PI / 2].forEach(function (angB) {
+          for (let bi = 0; bi < 8; bi += 1) {
+            const angB = bi * (Math.PI / 4);
             state.projectiles.push({
               x: hy.x + Math.cos(angB) * 0.28,
               y: hy.y + Math.sin(angB) * 0.28,
@@ -5819,12 +5821,24 @@
               kind: 'd2_hydra_burst_fire',
               color: '#F97316',
               dmgOverride: hBurstAtk,
-              noQuizOnly: true,
+              noQuizOnly: false,
+              skipBoss: true,
               distLeft: 3.5,
               bornMs: nowMs
             });
-          });
+          }
           continue;
+        }
+        if (nowMs - (hy.lastBurnMs || 0) >= 500) {
+          let burnedAny = false;
+          (state.zoneMonsters || []).forEach(function (m) {
+            if (m.defeated || !m.noQuiz) return;
+            if (Math.hypot(m.x - hy.x, m.y - hy.y) <= 1.2) {
+              applyDamageAndKnockbackToMonster(m, hBurnAtk, true, '🐉🔥');
+              burnedAny = true;
+            }
+          });
+          if (burnedAny) hy.lastBurnMs = nowMs;
         }
         if (nowMs - (hy.lastShootMs || 0) >= 750) {
           let nearest = null;
@@ -5990,6 +6004,7 @@
         (state.zoneMonsters || []).forEach(function (m) {
           if (m.defeated || (pr.hitSet && pr.hitSet.indexOf(m) !== -1)) return;
           if (pr.noQuizOnly && !m.noQuiz) return;
+          if (pr.skipBoss && m.isBoss) return;
           if (Math.hypot(m.x - pr.x, m.y - pr.y) > getMonsterProjRadius(m)) return;
           if (!pr.hitSet) pr.hitSet = [];
           pr.hitSet.push(m);
@@ -6014,7 +6029,7 @@
             }
           } else if (!pr.noQuizOnly) {
             hitMonsterByAttack(m, 0);
-            if (pr.kind === 'd2_quake_wave') pr.distLeft = -1;
+            if (pr.kind === 'd2_quake_wave' || pr.kind === 'd2_hydra_burst_fire') pr.distLeft = -1;
             if (state.battle) d2Battle = true;
           }
           if (!pr.piercing) pr.distLeft = -1;
@@ -7028,8 +7043,10 @@
       const zDimsH = window.U3_MAPS.getZoneDims(state.zoneId);
       const hx = Math.max(1, Math.min(zDimsH.w - 2, state.px + dirVec.dx * 1.5));
       const hy = Math.max(1, Math.min(zDimsH.h - 2, state.py + dirVec.dy * 1.5));
-      if (state.d2Hydras.length >= 2) state.d2Hydras.shift();
-      state.d2Hydras.push({ x: hx, y: hy, bornMs: now, until: now + 2000, lastShootMs: now - 200 });
+      if (state.d2Hydras.length < 2 && now - (state.d2HydraLastSpawnMs || 0) >= 350) {
+        state.d2HydraLastSpawnMs = now;
+        state.d2Hydras.push({ x: hx, y: hy, bornMs: now, until: now + 2000, lastShootMs: now - 200, lastBurnMs: now - 350 });
+      }
     } else if (isD2Schaefer) {
       const slamX = state.px + dirVec.dx * 0.7;
       const slamY = state.py + dirVec.dy * 0.7;
