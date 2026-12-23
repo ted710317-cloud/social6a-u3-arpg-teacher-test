@@ -325,6 +325,14 @@
     hellGavelCdMap: {},
     hellGavelQCooldownUntil: 0,
     hellFxAnims: [],
+    d2Hydras: [],
+    d2InfernoDragon: null,
+    d2OculusCdUntil: 0,
+    d2FreezeCdMap: {},
+    d2SchaeferStunCdMap: {},
+    d2BotdHealTimes: [],
+    d2GrandfatherQCdUntil: 0,
+    d2LastSlashMs: 0,
     waterWaves: [],
     lightningBurstAnim: null,
     blackFlameAura: null,
@@ -358,6 +366,7 @@
     modalType: null,
     modalTab: 'landmarks',
     shopTab: 'weapon',
+    shopOwnedFilter: 'all',
     openingVideoOpen: false,
     activeVideoKind: 'intro',
     endingGateLatch: false,
@@ -485,7 +494,50 @@
     if (hasEquippedSkill('pink_cape_boost') || state.equipped.cape === 'eq_cape_pink_ribbon') mul += 0.20;
     if (hasEquippedSkill('beret_luck') || state.equipped.head === 'eq_head_star_beret') mul += 0.15;
     if (hasEquippedSkill('hell_abacus') || state.equipped.weapon === 'eq_wpn_hell_abacus') mul += 0.30;
+    if (hasEquippedSkill('d2_alibaba') || state.equipped.weapon === 'eq_wpn_d2_alibaba') mul += 0.40;
+    if (hasEquippedSkill('d2_oculus') || state.equipped.weapon === 'eq_wpn_d2_oculus') mul += 0.15;
     return mul;
+  }
+
+  function hasClearedFinalBoss() {
+    if (window.U3_TEST_MODE) return true;
+    if (Array.isArray(state.defeatedBosses) && state.defeatedBosses.indexOf(FINAL_BOSS_ID) !== -1) return true;
+    if (Number(state.hellTier || 0) > 0) return true;
+    if (Array.isArray(state.inventory) && state.inventory.indexOf('eq_head_wisdom_crown') !== -1) return true;
+    if (state.equipped && state.equipped.head === 'eq_head_wisdom_crown') return true;
+    return false;
+  }
+
+  function hasD2Skill(key) {
+    return hasEquippedSkill(key) || (state.equipped && state.equipped.weapon === 'eq_wpn_' + key);
+  }
+
+  function tryTriggerOculusTeleport(nowMs, inQuiz) {
+    if (!hasD2Skill('d2_oculus')) return false;
+    if (nowMs < (state.d2OculusCdUntil || 0)) return false;
+    if (Math.random() >= 0.20) return false;
+    let destX = null;
+    let destY = null;
+    const baseAngle = Math.random() * Math.PI * 2;
+    for (let i = 0; i < 16; i += 1) {
+      const ang = baseAngle + (i / 16) * Math.PI * 2;
+      const cx = state.px + Math.cos(ang) * 2.0;
+      const cy = state.py + Math.sin(ang) * 2.0;
+      if (isPosFreeForHero(cx, cy)) {
+        destX = cx;
+        destY = cy;
+        break;
+      }
+    }
+    if (destX === null || destY === null) return false;
+    state.d2OculusCdUntil = nowMs + 6000;
+    spawnHellFxAnim('fx_d2_element_burst', state.px, state.py, 1.3, 380, 0);
+    state.px = destX;
+    state.py = destY;
+    spawnHellFxAnim('fx_d2_element_burst', destX, destY, 1.4, 420, 0);
+    spawnFloatText(destX, destY - 0.8, '🔮 眼球瞬移閃避!', '#A78BFA', { big: true });
+    if (inQuiz) showToast('🔮 【眼球法珠】觸發瞬移閃避，免除本次傷害！');
+    return true;
   }
 
   function getHeroMoveSpeed() {
@@ -1390,6 +1442,279 @@
     }
   }
 
+  function getD2WeaponQKind() {
+    const map = [
+      ['d2_buriza', 'buriza'],
+      ['d2_hydra_staff', 'hydra'],
+      ['d2_chain_staff', 'chain'],
+      ['d2_windforce', 'windforce'],
+      ['d2_botd', 'botd'],
+      ['d2_grandfather', 'grandfather'],
+      ['d2_titan', 'titan'],
+      ['d2_oculus', 'oculus'],
+      ['d2_alibaba', 'alibaba'],
+      ['d2_schaefer', 'schaefer']
+    ];
+    for (let i = 0; i < map.length; i += 1) {
+      if (hasD2Skill(map[i][0])) return map[i][1];
+    }
+    return null;
+  }
+
+  function applyD2PoisonTick(m, nowMs, inBattle) {
+    if (!m || m.defeated || !m.poisonUntil || nowMs >= m.poisonUntil) return;
+    if (nowMs - (m.lastPoisonTickMs || 0) < 1000) return;
+    m.lastPoisonTickMs = nowMs;
+    const rawTick = Number(m.poisonDmgPerSec || 8);
+    let actual = rawTick;
+    if (m.isBoss || !m.noQuiz) {
+      actual = Math.min(rawTick, Math.max(0, Math.floor(m.hp) - 1));
+    }
+    if (actual > 0) {
+      m.hp = Math.max(m.noQuiz ? 0 : 1, m.hp - actual);
+      m.flashUntil = nowMs + 140;
+      spawnFloatText(m.x, m.y - 0.75, '☠️ -' + actual, '#84CC16');
+      if (m.noQuiz && m.hp <= 0) {
+        hitMonsterByAttack(m, 0);
+      }
+      if (inBattle && state.battle && state.battle.monObj === m) {
+        const hpFill = document.querySelector('#battleOverlay .battle-hp-fill');
+        const hpTxt = document.querySelector('#battleOverlay .battle-hp-text');
+        if (hpFill) hpFill.style.width = Math.max(0, Math.min(100, Math.round((m.hp / Math.max(1, m.maxHp)) * 100))) + '%';
+        if (hpTxt) hpTxt.textContent = Math.ceil(m.hp) + ' / ' + Math.ceil(m.maxHp);
+      }
+    }
+  }
+
+  function executeD2WeaponQ(kind, now) {
+    const dirVec = {
+      up: { dx: 0, dy: -1, angle: -Math.PI / 2 },
+      down: { dx: 0, dy: 1, angle: Math.PI / 2 },
+      left: { dx: -1, dy: 0, angle: Math.PI },
+      right: { dx: 1, dy: 0, angle: 0 }
+    }[state.dir] || { dx: 0, dy: 1, angle: Math.PI / 2 };
+    const baseAtk = getBaseAtk();
+    if (Array.isArray(state.enemyProjectiles)) {
+      state.enemyProjectiles = state.enemyProjectiles.filter(function (pr) {
+        return Math.hypot(pr.x - state.px, pr.y - state.py) > 3.5;
+      });
+    }
+    if (kind === 'buriza') {
+      spawnHellFxAnim('fx_d2_frost_fan', state.px + dirVec.dx * 1.8, state.py + dirVec.dy * 1.8, 2.4, 560, dirVec.angle);
+      if (!state.d2FreezeCdMap) state.d2FreezeCdMap = {};
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        const dx = m.x - state.px;
+        const dy = m.y - state.py;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 3.5 + (m.isBoss ? 0.55 : 0.25)) return;
+        const dot = (dx * dirVec.dx + dy * dirVec.dy) / Math.max(0.01, dist);
+        if (dot < Math.cos(Math.PI / 4)) return;
+        if (m.isBoss) {
+          applySetQBossDamage(m, 30, '❄️ 冰霜箭雨');
+          const tid = m.uid || (m.def && m.def.id) || 'boss';
+          if (!m.defeated && !getBossShieldStatus(m).shielded && now >= (state.d2FreezeCdMap[tid] || 0)) {
+            state.d2FreezeCdMap[tid] = now + 8000;
+            m.frozenUntil = now + 2000;
+            m.stunUntil = Math.max(m.stunUntil || 0, now + 2000);
+            m.aimWarnUntil = 0; m.dashUntil = 0;
+            spawnFloatText(m.x, m.y - 1.1, '❄️ 冰凍 2s!', '#7DD3FC');
+          }
+        } else if (m.noQuiz) {
+          applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 0.9)), true, '❄️');
+          if (!m.defeated) { m.frozenUntil = now + 2000; m.stunUntil = Math.max(m.stunUntil || 0, now + 2000); }
+        }
+      });
+      showToast('❄️ 布理薩十字弓・冰霜箭雨！');
+    } else if (kind === 'hydra') {
+      state.d2InfernoDragon = { bornMs: now, until: now + 3000, lastTickMs: 0 };
+      spawnHellFxAnim('fx_d2_fire_dragon', state.px, state.py, 2.5, 620, 0);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated || !m.isBoss) return;
+        if (Math.hypot(m.x - state.px, m.y - state.py) <= 2.8 + 0.5) {
+          applySetQBossDamage(m, 30, '🐉 地獄火龍');
+        }
+      });
+      showToast('🐉 炎龍召喚杖・地獄火龍盤旋全場！');
+    } else if (kind === 'chain') {
+      spawnHellFxAnim('fx_d2_chain_lightning', state.px, state.py, 3.0, 560, 0);
+      if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
+      let prevX = state.px;
+      let prevY = state.py;
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated || !m.noQuiz) return;
+        if (Math.hypot(m.x - state.px, m.y - state.py) > 4.0) return;
+        state.chainLightningAnims.push({ x0: prevX, y0: prevY, x1: m.x, y1: m.y, bornMs: now, until: now + 280 });
+        prevX = m.x; prevY = m.y;
+        applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 0.8)), true, '⚡');
+      });
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated || !m.isBoss) return;
+        if (Math.hypot(m.x - state.px, m.y - state.py) > 4.2) return;
+        if (getBossShieldStatus(m).shielded) { handleBlockedBossShield(m); return; }
+        state.chainLightningAnims.push({ x0: prevX, y0: prevY, x1: m.x, y1: m.y, bornMs: now, until: now + 320 });
+        applySetQBossDamage(m, 30, '⚡ 天雷連鎖');
+      });
+      showToast('⚡ 雷霆連鎖杖・天雷連鎖！');
+    } else if (kind === 'windforce') {
+      spawnHellFxAnim('fx_d2_hurricane_arrow', state.px + dirVec.dx * 2.4, state.py + dirVec.dy * 2.4, 2.6, 540, dirVec.angle);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        const rx = m.x - state.px; const ry = m.y - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        const pad = m.isBoss ? 0.65 : 0.35;
+        if (along <= 0.1 || along > 5.0 + pad || perp > 0.6 + pad) return;
+        if (m.isBoss) applySetQBossDamage(m, 30, '🌪️ 颶風箭');
+        else if (m.noQuiz) {
+          applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 1.0)), true, '🌪️');
+          if (!m.defeated) {
+            const px2 = m.x + dirVec.dx * 3.0;
+            const py2 = m.y + dirVec.dy * 3.0;
+            if (window.U3_MAPS && window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(px2), Math.round(py2))) { m.x = px2; m.y = py2; }
+          }
+        }
+      });
+      showToast('🌪️ 風之力長弓・颶風箭貫穿擊退！');
+    } else if (kind === 'botd') {
+      spawnHellFxAnim('fx_d2_poison_nova', state.px, state.py, 2.5, 580, 0);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        if (Math.hypot(m.x - state.px, m.y - state.py) > 2.5 + (m.isBoss ? 0.55 : 0.25)) return;
+        if (m.isBoss) {
+          applySetQBossDamage(m, 30, '☠️ 死亡新星');
+          if (!m.defeated && !getBossShieldStatus(m).shielded) {
+            m.poisonUntil = now + 5000;
+            m.poisonDmgPerSec = 8;
+            m.lastPoisonTickMs = now;
+            spawnFloatText(m.x, m.y - 1.1, '☠️ 中毒 5s!', '#84CC16');
+          }
+        } else if (m.noQuiz) {
+          applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 0.9)), true, '☠️');
+          if (!m.defeated) {
+            m.poisonUntil = now + 4000;
+            m.poisonDmgPerSec = 10;
+            m.lastPoisonTickMs = now;
+          }
+        }
+      });
+      showToast('☠️ 死亡呼吸巨劍・死亡新星！');
+    } else if (kind === 'grandfather') {
+      state.d2GrandfatherQCdUntil = now + 6000;
+      spawnHellFxAnim('fx_d2_earth_slash', state.px + dirVec.dx * 2.0, state.py + dirVec.dy * 2.0, 2.3, 560, dirVec.angle);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        const rx = m.x - state.px; const ry = m.y - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        const pad = m.isBoss ? 0.65 : 0.35;
+        if (along <= 0.1 || along > 4.0 + pad || perp > 0.5 + pad) return;
+        if (m.isBoss) applySetQBossDamage(m, 35, '⚔️ 大地斬');
+        else if (m.noQuiz) applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 1.1)), true, '⚔️');
+      });
+      showToast('⚔️ 祖父巨劍・大地斬！');
+    } else if (kind === 'titan') {
+      spawnHellFxAnim('fx_d2_javelin_fan', state.px + dirVec.dx * 1.8, state.py + dirVec.dy * 1.8, 2.4, 540, dirVec.angle);
+      for (let ji = -2; ji <= 2; ji += 1) {
+        const ang = dirVec.angle + ji * (Math.PI / 18);
+        state.projectiles.push({
+          x: state.px + Math.cos(ang) * 0.45,
+          y: state.py + Math.sin(ang) * 0.45,
+          vx: Math.cos(ang) * 12,
+          vy: Math.sin(ang) * 12,
+          angle: ang,
+          kind: 'd2_titan_fan',
+          color: '#60A5FA',
+          distLeft: 4.0,
+          hitSet: [],
+          bornMs: now
+        });
+      }
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated || !m.isBoss) return;
+        const dx = m.x - state.px; const dy = m.y - state.py;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 4.5 && (dx * dirVec.dx + dy * dirVec.dy) / Math.max(0.01, dist) >= 0.65) {
+          applySetQBossDamage(m, 30, '⚡ 閃電之怒');
+        }
+      });
+      showToast('⚡ 泰坦的復仇・閃電之怒！');
+    } else if (kind === 'oculus') {
+      const elems = [
+        { k: 'fire', label: '🔥 火焰', color: '#F97316' },
+        { k: 'ice', label: '❄️ 冰霜', color: '#7DD3FC' },
+        { k: 'elec', label: '⚡ 閃電', color: '#A78BFA' }
+      ];
+      const chosen = elems[Math.floor(Math.random() * elems.length)];
+      spawnHellFxAnim('fx_d2_element_burst', state.px, state.py, 2.8, 600, 0);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        if (Math.hypot(m.x - state.px, m.y - state.py) > 2.8 + (m.isBoss ? 0.55 : 0.25)) return;
+        if (m.isBoss) {
+          applySetQBossDamage(m, 30, '🔮 元素爆發(' + chosen.label + ')');
+        } else if (m.noQuiz) {
+          applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 1.0)), true, chosen.label);
+          if (!m.defeated) {
+            if (chosen.k === 'fire') { m.poisonUntil = now + 3000; m.poisonDmgPerSec = 8; m.lastPoisonTickMs = now; }
+            else if (chosen.k === 'ice') { m.frozenUntil = now + 2000; m.stunUntil = Math.max(m.stunUntil || 0, now + 2000); }
+            else { m.stunUntil = Math.max(m.stunUntil || 0, now + 1500); }
+          }
+        }
+      });
+      showToast('🔮 眼球法珠・元素爆發（' + chosen.label + '）！');
+    } else if (kind === 'alibaba') {
+      spawnHellFxAnim('fx_d2_gold_slash', state.px + dirVec.dx * 1.5, state.py + dirVec.dy * 1.5, 2.2, 540, dirVec.angle);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        const rx = m.x - state.px; const ry = m.y - state.py;
+        const along = rx * dirVec.dx + ry * dirVec.dy;
+        const perp = Math.abs(rx * dirVec.dy - ry * dirVec.dx);
+        const pad = m.isBoss ? 0.65 : 0.35;
+        if (along <= 0.1 || along > 3.0 + pad || perp > 0.75 + pad) return;
+        if (m.isBoss) applySetQBossDamage(m, 25, '🪙 黃金斬');
+        else if (m.noQuiz) {
+          applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 0.8)), true, '🪙');
+          spawnDrop(m.x, m.y, 'coin', Math.max(2, Math.round(4 * getCoinMultiplier())));
+        }
+      });
+      let pulled = 0;
+      (state.drops || []).forEach(function (dr) {
+        if (Math.hypot(dr.x - state.px, dr.y - state.py) <= 4.0) { dr.magnetUntil = now + 900; pulled += 1; }
+      });
+      showToast(pulled > 0 ? ('🪙 阿里巴巴之刃・黃金斬！（吸回 ' + pulled + ' 個掉落物）') : '🪙 阿里巴巴之刃・黃金斬！');
+    } else if (kind === 'schaefer') {
+      if (!state.d2SchaeferStunCdMap) state.d2SchaeferStunCdMap = {};
+      let targetMon = null;
+      let bestD = Infinity;
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        const d = Math.hypot(m.x - state.px, m.y - state.py);
+        if (d <= 6.0 && d < bestD) { bestD = d; targetMon = m; }
+      });
+      const tx = targetMon ? targetMon.x : (state.px + dirVec.dx * 2.5);
+      const ty = targetMon ? targetMon.y : (state.py + dirVec.dy * 2.5);
+      spawnHellFxAnim('fx_d2_thunder_hammer', tx, ty, 2.0, 580, 0);
+      (state.zoneMonsters || []).forEach(function (m) {
+        if (m.defeated) return;
+        if (Math.hypot(m.x - tx, m.y - ty) > 2.0 + (m.isBoss ? 0.55 : 0.25)) return;
+        if (m.isBoss) {
+          applySetQBossDamage(m, 30, '🔨 雷神之鎚');
+          const tid = m.uid || (m.def && m.def.id) || 'boss';
+          if (!m.defeated && !getBossShieldStatus(m).shielded && now >= (state.d2SchaeferStunCdMap[tid] || 0)) {
+            state.d2SchaeferStunCdMap[tid] = now + 10000;
+            m.stunUntil = Math.max(m.stunUntil || 0, now + 2000);
+            m.aimWarnUntil = 0; m.dashUntil = 0;
+            spawnFloatText(m.x, m.y - 1.1, '🔨 雷神定身 2s!', '#FDE047');
+          }
+        } else if (m.noQuiz) {
+          applyDamageAndKnockbackToMonster(m, Math.max(1, Math.round(baseAtk * 1.0)), true, '🔨');
+          if (!m.defeated) m.stunUntil = Math.max(m.stunUntil || 0, now + 2000);
+        }
+      });
+      showToast('🔨 史恰佛之鎚・雷神之鎚！');
+    }
+  }
+
   function hasLightningBurstTarget() {
     return (state.zoneMonsters || []).some(function (m) {
       if (m.defeated) return false;
@@ -1993,6 +2318,10 @@
     state.hellGavelCdMap = {};
     state.hellGavelQCooldownUntil = 0;
     state.hellFxAnims = [];
+    state.d2Hydras = [];
+    state.d2InfernoDragon = null;
+    state.d2FreezeCdMap = {};
+    state.d2SchaeferStunCdMap = {};
     state.waterWaves = [];
     state.recentQIds = [];
     state.heroEquipped = normalizeHeroEquippedMap(p.heroEquipped, p.equipped, state.heroBuild.heroId);
@@ -3061,6 +3390,7 @@
   function updateSpeedMeterUI() {
     const b = state.battle;
     if (!b || b.phase !== 'quiz') return;
+    applyD2PoisonTick(b.monObj, performance.now(), true);
     const elapsed = Date.now() - b.quizStartMs;
     const fill = document.getElementById('speedMeterFill');
     const label = document.getElementById('speedMeterLabel');
@@ -3217,6 +3547,9 @@
       }
       const coinBase = Math.round(Number(monObj.def.coins || (monObj.noQuiz ? 4 : 18)) * hellRewardMul) * (monObj.isWanted ? 2 : 1);
       const coinGain = getCivicCoinGain(coinBase, monObj);
+      if (hasD2Skill('d2_oculus')) {
+        expGain = Math.max(1, Math.round(expGain * 1.15));
+      }
 
       state.exp += expGain;
       while (state.exp >= getExpToNext(state.level)) {
@@ -3300,7 +3633,8 @@
 
       // 在地圖噴出金幣與愛心掉落物（硬派版：一般怪/免答題怪僅 15% 掉半心，Boss 掉滿心）
       spawnDrop(monObj.x, monObj.y, 'coin', coinGain);
-      const heartDropChance = monObj.isBoss ? 1.0 : 0.15;
+      const baseHeartChance = monObj.isBoss ? 1.0 : 0.15;
+      const heartDropChance = (monObj.noQuiz && hasD2Skill('d2_alibaba')) ? Math.min(1.0, baseHeartChance * 1.5) : baseHeartChance;
       if (Math.random() < heartDropChance) {
         spawnDrop(monObj.x + 0.3, monObj.y - 0.2, monObj.isBoss ? 'heart_full' : 'heart_half', monObj.isBoss ? 20 : 10);
       }
@@ -3361,10 +3695,14 @@
       let isCrit = false;
       let tag = '⚔️ 沉穩斬';
       const isJudg = hasHellJudgmentStaffSkill();
-      if (elapsed <= critLimit) { mul = isJudg ? 2.4 : 2.2; isCrit = true; tag = '⚡ 魔法斬!'; }
-      else if (elapsed <= fastLimit) { mul = isJudg ? 1.55 : 1.4; tag = '⚔️ 流暢斬!'; }
+      const isWindforce = hasD2Skill('d2_windforce');
+      if (elapsed <= critLimit) { mul = isJudg ? 2.4 : (isWindforce ? 2.35 : 2.2); isCrit = true; tag = '⚡ 魔法斬!'; }
+      else if (elapsed <= fastLimit) { mul = isJudg ? 1.55 : (isWindforce ? 1.5 : 1.4); tag = '⚔️ 流暢斬!'; }
 
       let dmg = Math.round(getBaseAtk() * mul);
+      if (hasD2Skill('d2_grandfather')) {
+        dmg = Math.round(dmg * 1.08);
+      }
       if (hasEquippedSkill('wisdom_crown') || state.equipped.head === 'eq_head_wisdom_crown') {
         dmg = Math.round(dmg * 1.1);
       }
@@ -3433,6 +3771,63 @@
           spawnFloatText(mon.x, mon.y - 0.85, '🔨 議事肅靜眩暈!', '#38BDF8');
         }
       }
+      // 暗黑傳說武器 ×10 答對觸發特效
+      if (mon && !mon.defeated) {
+        const nowD2 = performance.now();
+        const d2Atk = getBaseAtk();
+        if (hasD2Skill('d2_buriza') && Math.random() < 0.20) {
+          const tid = mon.uid || (mon.def && mon.def.id) || 'q';
+          if (!state.d2FreezeCdMap) state.d2FreezeCdMap = {};
+          if (nowD2 >= (state.d2FreezeCdMap[tid] || 0)) {
+            state.d2FreezeCdMap[tid] = nowD2 + 8000;
+            mon.frozenUntil = nowD2 + 1500;
+            mon.stunUntil = Math.max(mon.stunUntil || 0, nowD2 + 1500);
+            mon.aimWarnUntil = 0; mon.dashUntil = 0;
+            spawnFloatText(mon.x, mon.y - 0.85, '❄️ 布理薩冰凍 1.5s!', '#7DD3FC');
+          }
+        }
+        if (hasD2Skill('d2_chain_staff')) {
+          const ratios = [0.6, 0.45, 0.35, 0.25];
+          const hitChain = [];
+          let curX = mon.x; let curY = mon.y;
+          if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
+          for (let ci = 0; ci < ratios.length; ci += 1) {
+            let bestM = null; let bestD = 2.5;
+            (state.zoneMonsters || []).forEach(function (om) {
+              if (om.defeated || !om.noQuiz || hitChain.indexOf(om) !== -1) return;
+              const d = Math.hypot(om.x - curX, om.y - curY);
+              if (d <= bestD) { bestD = d; bestM = om; }
+            });
+            if (!bestM) break;
+            hitChain.push(bestM);
+            state.chainLightningAnims.push({ x0: curX, y0: curY, x1: bestM.x, y1: bestM.y, bornMs: nowD2, until: nowD2 + 240 });
+            curX = bestM.x; curY = bestM.y;
+            applyDamageAndKnockbackToMonster(bestM, Math.max(1, Math.round(d2Atk * ratios[ci])), true, '⚡');
+          }
+        }
+        if (hasD2Skill('d2_botd')) {
+          state.hp = Math.min(getMaxHp(), state.hp + 3);
+          mon.poisonUntil = nowD2 + 5000;
+          mon.poisonDmgPerSec = 8;
+          mon.lastPoisonTickMs = nowD2;
+          spawnFloatText(state.px, state.py - 0.85, '☠️ +3 ❤️', '#84CC16');
+          spawnFloatText(mon.x, mon.y - 0.85, '☠️ 死亡劇毒 5s!', '#84CC16');
+        }
+        if (hasD2Skill('d2_titan') && Math.random() < 0.25) {
+          (state.zoneMonsters || []).forEach(function (om) {
+            if (!om.defeated && om.noQuiz && Math.hypot(om.x - mon.x, om.y - mon.y) <= 2.2) {
+              applyDamageAndKnockbackToMonster(om, Math.max(1, Math.round(d2Atk * 0.3)), true, '⚡');
+            }
+          });
+        }
+        if (hasD2Skill('d2_schaefer') && !(mon.isBoss && getBossShieldStatus(mon).shielded)) {
+          const pctRaw = Math.min(40, Math.max(1, Math.round(mon.hp * 0.03)));
+          const pctDmg = Math.min(pctRaw, Math.max(0, Math.floor(mon.hp) - 1));
+          if (pctDmg > 0) {
+            applyDamageAndKnockbackToMonster(mon, pctDmg, true, '🔨 靜電 3%');
+          }
+        }
+      }
       // 森羅鎖鏈：命中使怪物定身（套裝加成延長）
       if (hasVineChainSkill() && mon && !mon.defeated && !mon.isBoss) {
         mon.stunUntil = performance.now() + getVineStunMs();
@@ -3472,6 +3867,9 @@
       } else if (tryConsumeRockShield(!!(b.monObj && b.monObj.isBoss))) {
         monDmg = 0;
         shieldMsg = '🪨 【岩石護盾】成功吸收反擊傷害！';
+      } else if (tryTriggerOculusTeleport(performance.now(), true)) {
+        monDmg = 0;
+        shieldMsg = '🔮 【眼球法珠・瞬移閃避】成功閃避反擊傷害！';
       } else {
         // 水流光環：答錯水幕減傷 25%；滄瀾套裝加成：魔王反擊減半
         if (getActiveSetId() === 'water' && b.monObj && b.monObj.isBoss) {
@@ -3870,27 +4268,47 @@
       const isItemOwned = function (eq) {
         return !!window.U3_TEST_MODE || state.inventory.indexOf(eq.id) !== -1 || state.equipped[eq.slot] === eq.id;
       };
+      const finalUnlocked = hasClearedFinalBoss();
       const shopTabDefs = [
-        { key: 'weapon', label: '⚔️ 武器', count: eqs.filter(function (e) { return e.slot === 'weapon'; }).length },
+        { key: 'weapon', label: '⚔️ 武器', count: eqs.filter(function (e) { return e.slot === 'weapon' && !e.requiresFinalClear; }).length },
+        { key: 'd2_dark', label: '🌌 地獄暗黑傳說', count: eqs.filter(function (e) { return !!e.requiresFinalClear; }).length },
         { key: 'cape', label: '🦺 盔甲', count: eqs.filter(function (e) { return e.slot === 'cape'; }).length },
         { key: 'head', label: '👑 頭盔', count: eqs.filter(function (e) { return e.slot === 'head'; }).length },
         { key: 'aura', label: '✨ 光環', count: eqs.filter(function (e) { return e.slot === 'aura'; }).length },
         { key: 'offhand', label: '🔰 盾牌', count: eqs.filter(function (e) { return e.slot === 'offhand'; }).length },
-        { key: 'owned', label: '🎒 已擁有', count: eqs.filter(isItemOwned).length }
+        { key: 'all', label: '📦 全部', count: eqs.length }
       ];
       const activeShopTab = shopTabDefs.some(function (t) { return t.key === state.shopTab; }) ? state.shopTab : 'weapon';
       state.shopTab = activeShopTab;
+      const categoryEqs = eqs.filter(function (eq) {
+        if (activeShopTab === 'd2_dark') return !!eq.requiresFinalClear;
+        if (activeShopTab === 'weapon') return eq.slot === 'weapon' && !eq.requiresFinalClear;
+        if (activeShopTab === 'all') return true;
+        return eq.slot === activeShopTab;
+      });
+      const ownedCnt = categoryEqs.filter(isItemOwned).length;
+      const unownedCnt = categoryEqs.length - ownedCnt;
+      const activeOwnedFilter = (state.shopOwnedFilter === 'owned' || state.shopOwnedFilter === 'unowned') ? state.shopOwnedFilter : 'all';
+      state.shopOwnedFilter = activeOwnedFilter;
       const shopTabsHtml = '<div class="lb-tabs shop-tabs" role="tablist" aria-label="裝備分類">' +
         shopTabDefs.map(function (t) {
           return '<button type="button" role="tab" aria-selected="' + (t.key === activeShopTab ? 'true' : 'false') + '" class="lb-tab shop-tab ' + (t.key === activeShopTab ? 'is-active' : '') + '" data-shop-tab="' + t.key + '">' + t.label + ' <span style="opacity:0.8;">(' + t.count + ')</span></button>';
         }).join('') +
+        '</div>' +
+        '<div class="lb-tabs shop-owned-tabs" role="tablist" aria-label="擁有狀態篩選" style="margin-top:-4px;margin-bottom:10px;">' +
+          '<button type="button" class="lb-tab ' + (activeOwnedFilter === 'all' ? 'is-active' : '') + '" data-shop-owned="all">📋 全部 (' + categoryEqs.length + ')</button>' +
+          '<button type="button" class="lb-tab ' + (activeOwnedFilter === 'owned' ? 'is-active' : '') + '" data-shop-owned="owned">✅ 已擁有 (' + ownedCnt + ')</button>' +
+          '<button type="button" class="lb-tab ' + (activeOwnedFilter === 'unowned' ? 'is-active' : '') + '" data-shop-owned="unowned">🔒 未擁有 (' + unownedCnt + ')</button>' +
         '</div>';
-      const filteredEqs = eqs.filter(function (eq) {
-        return activeShopTab === 'owned' ? isItemOwned(eq) : (eq.slot === activeShopTab);
+      const filteredEqs = categoryEqs.filter(function (eq) {
+        if (activeOwnedFilter === 'owned') return isItemOwned(eq);
+        if (activeOwnedFilter === 'unowned') return !isItemOwned(eq);
+        return true;
       });
       const cardsHtml = filteredEqs.length ? filteredEqs.map(function (eq) {
         const owned = !!window.U3_TEST_MODE || state.inventory.indexOf(eq.id) !== -1;
         const equipped = state.equipped[eq.slot] === eq.id;
+        const lockedByClear = !!(eq.requiresFinalClear && !finalUnlocked && !owned && !equipped);
         const holder = getEquipHolder(eq.id);
         const lockedByOther = !!(holder && holder !== activeHeroId);
         const holderName = lockedByOther ? getHeroShortName(holder) : '';
@@ -3901,35 +4319,39 @@
         const legendBadge = eq.tier ? '<span class="equip-legend-tag">✨ ' + escapeHtml(eq.tier) + '</span>' : '';
         const statusText = equipped
           ? '✅ 已裝備'
-          : (lockedByOther
-            ? ('🔒 ' + escapeHtml(holderName) + ' 裝備中（須先卸下）')
-            : (owned
-              ? (state.inventory.indexOf(eq.id) !== -1 ? '✅ 已擁有' : '🧪 測試版全開放')
-              : (eq.bossDropOnly ? ((eq.hellDropOnly ? '🔥 僅限地獄級 1 以上擊敗「' : '🔒 僅限擊敗「') + escapeHtml((listFromCollection(getContent().BOSSES).find(function (b) { return b.id === getBossForExclusiveEquip(eq.id); }) || {}).name || '守護魔王') + '」掉落（商店買不到）') : ('🪙 ' + eq.price + ' 金幣'))));
+          : (lockedByClear
+            ? '🔒 擊敗最終魔王「暗黑知識」後解鎖'
+            : (lockedByOther
+              ? ('🔒 ' + escapeHtml(holderName) + ' 裝備中（須先卸下）')
+              : (owned
+                ? (state.inventory.indexOf(eq.id) !== -1 ? '✅ 已擁有' : '🧪 測試版全開放')
+                : (eq.bossDropOnly ? ((eq.hellDropOnly ? '🔥 僅限地獄級 1 以上擊敗「' : '🔒 僅限擊敗「') + escapeHtml((listFromCollection(getContent().BOSSES).find(function (b) { return b.id === getBossForExclusiveEquip(eq.id); }) || {}).name || '守護魔王') + '」掉落（商店買不到）') : ('🪙 ' + eq.price + ' 金幣')))));
         const actionBtn = equipped
           ? '<button type="button" class="dq-btn" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-unequip-id="' + escapeHtml(eq.id) + '" data-unequip-slot="' + escapeHtml(eq.slot) + '">卸下</button>'
-          : (lockedByOther
-            ? '<button type="button" class="dq-btn equip-locked-btn" disabled data-locked-holder="' + escapeHtml(holder) + '" data-locked-eq-id="' + escapeHtml(eq.id) + '">🔒 ' + escapeHtml(holderName) + ' 裝備中（須先卸下）</button>'
-            : (owned
-              ? '<button type="button" class="dq-btn dq-btn-primary" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-equip-id="' + escapeHtml(eq.id) + '">裝備穿戴</button>'
-              : (eq.bossDropOnly
-                ? ''
-                : '<button type="button" class="dq-btn dq-btn-gold" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-buy-id="' + escapeHtml(eq.id) + '"' + (state.coins < eq.price ? ' disabled' : '') + '>購買</button>')));
-        return '<div class="equip-card ' + (equipped ? 'is-equipped' : '') + (eq.tier ? ' is-legendary' : '') + (lockedByOther ? ' is-locked-other' : '') + '">' +
+          : (lockedByClear
+            ? '<button type="button" class="dq-btn" disabled style="min-height:36px;padding:4px 10px;font-size:0.82rem;opacity:0.75;">🔒 未解鎖</button>'
+            : (lockedByOther
+              ? '<button type="button" class="dq-btn equip-locked-btn" disabled data-locked-holder="' + escapeHtml(holder) + '" data-locked-eq-id="' + escapeHtml(eq.id) + '">🔒 ' + escapeHtml(holderName) + ' 裝備中（須先卸下）</button>'
+              : (owned
+                ? '<button type="button" class="dq-btn dq-btn-primary" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-equip-id="' + escapeHtml(eq.id) + '">裝備穿戴</button>'
+                : (eq.bossDropOnly
+                  ? ''
+                  : '<button type="button" class="dq-btn dq-btn-gold" style="min-height:36px;padding:4px 10px;font-size:0.82rem;" data-buy-id="' + escapeHtml(eq.id) + '"' + (state.coins < eq.price ? ' disabled' : '') + '>購買</button>'))));
+        return '<div class="equip-card ' + (equipped ? 'is-equipped' : '') + (eq.tier ? ' is-legendary' : '') + (lockedByOther || lockedByClear ? ' is-locked-other' : '') + '">' +
           '<div class="equip-card-head">' +
-            '<div class="equip-icon-box">' + (iconSrc ? '<img src="' + escapeHtml(iconSrc) + '" alt="" width="44" height="44" decoding="sync">' : '🛡️') + '</div>' +
+            '<div class="equip-icon-box" style="' + (lockedByClear ? 'filter:grayscale(1) opacity(0.55);' : '') + '">' + (iconSrc ? '<img src="' + escapeHtml(iconSrc) + '" alt="" width="44" height="44" decoding="sync">' : '🛡️') + '</div>' +
             '<div><div style="font-weight:800;color:var(--dq-gold-bright);">' + escapeHtml(eq.name) + '<span class="equip-slot-tag">' + escapeHtml(slotName) + '</span>' + legendBadge + '</div>' +
             '<div style="font-size:0.75rem;color:#BAE6FD;">' + escapeHtml(eq.eduConcept || slotName) + '</div></div>' +
           '</div>' +
-          '<div style="font-size:0.82rem;color:rgba(248,246,238,0.88);">' + escapeHtml(eq.desc) + '</div>' +
+          '<div style="font-size:0.82rem;color:rgba(248,246,238,0.88);">' + (lockedByClear ? '🔒 擊敗最終魔王「暗黑知識」獲得「知識守護者」後解鎖購買。' : escapeHtml(eq.desc)) + '</div>' +
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;">' +
-            '<span style="font-size:0.78rem;color:' + (lockedByOther || (!owned && eq.bossDropOnly) ? '#FCA5A5' : (equipped ? '#86EFAC' : '#FDE68A')) + ';">' +
+            '<span style="font-size:0.78rem;color:' + (lockedByClear || lockedByOther || (!owned && eq.bossDropOnly) ? '#FCA5A5' : (equipped ? '#86EFAC' : '#FDE68A')) + ';">' +
               statusText +
             '</span>' +
             actionBtn +
           '</div>' +
         '</div>';
-      }).join('') : '<div style="grid-column:1/-1;text-align:center;padding:24px 12px;color:#94A3B8;font-size:0.9rem;">尚未擁有任何裝備，快去其他分類選購或擊敗魔王吧！</div>';
+      }).join('') : '<div style="grid-column:1/-1;text-align:center;padding:24px 12px;color:#94A3B8;font-size:0.9rem;">此篩選分類目前沒有裝備。</div>';
 
       const activeHeroDef = getHeroDef(activeHeroId);
       const heroSwitchHtml = '<div class="hero-switch-section" style="padding:8px 12px;margin-bottom:10px;">' +
@@ -4528,6 +4950,11 @@
       updateHud();
       return true;
     }
+    if (tryTriggerOculusTeleport(nowMs, false)) {
+      state.invulnUntil = nowMs + 1200;
+      updateHud();
+      return true;
+    }
     state.invulnUntil = nowMs + 1500;
     state.hp = Math.max(0, state.hp - hitDmg);
     AudioEngine.playHurt();
@@ -4773,6 +5200,8 @@
     // 3. 巡邏怪物移動與擦撞扣血（硬派強化：依 atk 扣血 + 最終巨龍半血狂暴噴射紅色龍焰）
     state.zoneMonsters.forEach(function (m) {
       if (m.defeated) return;
+      applyD2PoisonTick(m, nowMs, false);
+      if (m.defeated) return;
       const isFinalDragon = isFinalDragonMonster(m);
       if (isFinalDragon && m.hp <= m.maxHp * 0.5 && !m.enraged) {
         m.enraged = true;
@@ -4894,20 +5323,25 @@
                 state.particles.push({ x: m.x, y: m.y, vx: Math.cos(a) * 3.8, vy: Math.sin(a) * 3.8, color: pi % 2 === 0 ? '#EF4444' : '#F97316', until: nowMs + 420 });
               }
               if (Math.hypot(state.px - m.x, state.py - m.y) <= 1.75 && nowMs > state.invulnUntil) {
-                let bDmg = getMapContactDamage(m);
-                if (hasEquippedSkill('patrol_guard') || state.equipped.cape === 'eq_cape_police_uniform') bDmg = Math.round(bDmg * 0.7);
-                if (hasPoliceSet()) bDmg = Math.round(bDmg * 0.8);
-                bDmg = Math.max(1, bDmg);
-                state.invulnUntil = nowMs + 1600;
-                state.hp = Math.max(0, state.hp - bDmg);
-                AudioEngine.playHurt();
-                const bDist = Math.hypot(state.px - m.x, state.py - m.y);
-                const bPushAng = bDist > 1e-4 ? Math.atan2(state.py - m.y, state.px - m.x) : NaN;
-                triggerHeroHitFeedback(nowMs, bPushAng, true, bDmg);
-                updateHud();
-                if (state.hp <= 0) {
-                  state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
-                  renderBattleOverlay();
+                if (tryTriggerOculusTeleport(nowMs, false)) {
+                  state.invulnUntil = nowMs + 1200;
+                  updateHud();
+                } else {
+                  let bDmg = getMapContactDamage(m);
+                  if (hasEquippedSkill('patrol_guard') || state.equipped.cape === 'eq_cape_police_uniform') bDmg = Math.round(bDmg * 0.7);
+                  if (hasPoliceSet()) bDmg = Math.round(bDmg * 0.8);
+                  bDmg = Math.max(1, bDmg);
+                  state.invulnUntil = nowMs + 1600;
+                  state.hp = Math.max(0, state.hp - bDmg);
+                  AudioEngine.playHurt();
+                  const bDist = Math.hypot(state.px - m.x, state.py - m.y);
+                  const bPushAng = bDist > 1e-4 ? Math.atan2(state.py - m.y, state.px - m.x) : NaN;
+                  triggerHeroHitFeedback(nowMs, bPushAng, true, bDmg);
+                  updateHud();
+                  if (state.hp <= 0) {
+                    state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
+                    renderBattleOverlay();
+                  }
                 }
               }
             }
@@ -5316,27 +5750,80 @@
       const contactDist = getMonsterContactDist(m);
       const distToHero = Math.hypot(m.x - state.px, m.y - state.py);
       if (distToHero < contactDist && nowMs > state.invulnUntil && !(m.isBoss && getBossShieldStatus(m).shielded)) {
-        let contactDmg = getMapContactDamage(m);
-        if (hasEquippedSkill('patrol_guard') || state.equipped.cape === 'eq_cape_police_uniform') contactDmg = Math.round(contactDmg * 0.7);
-        if (hasPoliceSet()) contactDmg = Math.round(contactDmg * 0.8);
-        contactDmg = Math.max(1, contactDmg);
-        state.invulnUntil = nowMs + 2000;
-        state.hp = Math.max(0, state.hp - contactDmg);
-        AudioEngine.playHurt();
-        const cDist = Math.hypot(state.px - m.x, state.py - m.y);
-        const cPushAng = cDist > 1e-4 ? Math.atan2(state.py - m.y, state.px - m.x) : NaN;
-        triggerHeroHitFeedback(nowMs, cPushAng, !!m.isBoss, contactDmg);
-        if (m.def && m.def.hellBehavior === 'smog') {
-          state.heroSlowUntil = nowMs + 1500;
-          spawnFloatText(state.px, state.py - 1.0, '🌫️ 毒霧減速', '#C084FC');
-        }
-        updateHud();
-        if (state.hp <= 0) {
-          state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
-          renderBattleOverlay();
+        if (tryTriggerOculusTeleport(nowMs, false)) {
+          state.invulnUntil = nowMs + 1200;
+          updateHud();
+        } else {
+          let contactDmg = getMapContactDamage(m);
+          if (hasEquippedSkill('patrol_guard') || state.equipped.cape === 'eq_cape_police_uniform') contactDmg = Math.round(contactDmg * 0.7);
+          if (hasPoliceSet()) contactDmg = Math.round(contactDmg * 0.8);
+          contactDmg = Math.max(1, contactDmg);
+          state.invulnUntil = nowMs + 2000;
+          state.hp = Math.max(0, state.hp - contactDmg);
+          AudioEngine.playHurt();
+          const cDist = Math.hypot(state.px - m.x, state.py - m.y);
+          const cPushAng = cDist > 1e-4 ? Math.atan2(state.py - m.y, state.px - m.x) : NaN;
+          triggerHeroHitFeedback(nowMs, cPushAng, !!m.isBoss, contactDmg);
+          if (m.def && m.def.hellBehavior === 'smog') {
+            state.heroSlowUntil = nowMs + 1500;
+            spawnFloatText(state.px, state.py - 1.0, '🌫️ 毒霧減速', '#C084FC');
+          }
+          updateHud();
+          if (state.hp <= 0) {
+            state.battle = { monObj: m, phase: 'defeat', defeatPenalty: buildDefeatPenaltyPreview() };
+            renderBattleOverlay();
+          }
         }
       }
     });
+
+    // 3.6 炎龍召喚杖：地面小火龍 AI（最多 2 隻、存在 4 秒、每 0.8 秒噴火攻擊最近免答題小怪，對 Boss/答題怪無傷）＋ Q 地獄火龍盤旋
+    if (Array.isArray(state.d2Hydras) && state.d2Hydras.length > 0) {
+      const hAtk = Math.max(1, Math.round(getBaseAtk() * 0.3));
+      for (let hi = state.d2Hydras.length - 1; hi >= 0; hi -= 1) {
+        const hy = state.d2Hydras[hi];
+        if (nowMs >= hy.until) { state.d2Hydras.splice(hi, 1); continue; }
+        if (nowMs - (hy.lastShootMs || 0) >= 800) {
+          let nearest = null;
+          let bestD = 2.5;
+          (state.zoneMonsters || []).forEach(function (m) {
+            if (m.defeated || !m.noQuiz) return;
+            const d = Math.hypot(m.x - hy.x, m.y - hy.y);
+            if (d <= bestD) { bestD = d; nearest = m; }
+          });
+          if (nearest) {
+            hy.lastShootMs = nowMs;
+            const ang = Math.atan2(nearest.y - hy.y, nearest.x - hy.x);
+            state.projectiles.push({
+              x: hy.x + Math.cos(ang) * 0.25,
+              y: hy.y + Math.sin(ang) * 0.25,
+              vx: Math.cos(ang) * 9.5,
+              vy: Math.sin(ang) * 9.5,
+              angle: ang,
+              kind: 'd2_hydra_fire',
+              color: '#F97316',
+              dmgOverride: hAtk,
+              noQuizOnly: true,
+              distLeft: 2.6,
+              bornMs: nowMs
+            });
+          }
+        }
+      }
+    }
+    if (state.d2InfernoDragon) {
+      if (nowMs >= state.d2InfernoDragon.until) {
+        state.d2InfernoDragon = null;
+      } else if (nowMs - (state.d2InfernoDragon.lastTickMs || 0) >= 500) {
+        state.d2InfernoDragon.lastTickMs = nowMs;
+        const dDmg = Math.max(1, Math.round(getBaseAtk() * 0.4));
+        (state.zoneMonsters || []).forEach(function (m) {
+          if (!m.defeated && m.noQuiz && Math.hypot(m.x - state.px, m.y - state.py) <= 2.5) {
+            applyDamageAndKnockbackToMonster(m, dDmg, true, '🐉');
+          }
+        });
+      }
+    }
 
     // 3.5 🔥 永續烈焰護體環：每 450ms 自動灼燒周圍 1.65 格內免答題小怪並切開周圍草叢木箱
     if (hasHellFlameSkill() && nowMs - (state.lastFlameAuraTickMs || 0) >= 450) {
@@ -5401,6 +5888,92 @@
     // 5. 遠距光波／星光／弓箭／火球／冰晶彈飛行與碰撞判定
     for (let pi = state.projectiles.length - 1; pi >= 0; pi -= 1) {
       const pr = state.projectiles[pi];
+      if (pr.kind === 'd2_javelin') {
+        const spd = pr.speed || 11.5;
+        if (!pr.returning) {
+          pr.x += pr.vx * dt;
+          pr.y += pr.vy * dt;
+          pr.distLeft -= spd * dt;
+          if (pr.distLeft <= 0 || !window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(pr.x), Math.round(pr.y))) {
+            pr.returning = true;
+            pr.hitSet = [];
+          }
+        } else {
+          const dx = state.px - pr.x;
+          const dy = state.py - pr.y;
+          const d = Math.hypot(dx, dy);
+          if (d <= 0.65) { state.projectiles.splice(pi, 1); continue; }
+          pr.x += (dx / d) * spd * dt;
+          pr.y += (dy / d) * spd * dt;
+        }
+        const jProp = state.zoneProps.find(function (p) { return !p.cut && Math.hypot(p.x - pr.x, p.y - pr.y) <= 0.65; });
+        if (jProp) cutPropBySlash(jProp, nowMs);
+        let jBattle = false;
+        (state.zoneMonsters || []).forEach(function (m) {
+          if (m.defeated || (pr.hitSet && pr.hitSet.indexOf(m) !== -1)) return;
+          if (Math.hypot(m.x - pr.x, m.y - pr.y) > getMonsterProjRadius(m)) return;
+          if (!pr.hitSet) pr.hitSet = [];
+          pr.hitSet.push(m);
+          if (m.noQuiz) {
+            const jDmg = Math.max(1, Math.round(getBaseAtk() * (pr.returning ? 0.4 : 0.7)));
+            applyDamageAndKnockbackToMonster(m, jDmg, !pr.returning, '⚡');
+            if (Math.random() < 0.25) {
+              (state.zoneMonsters || []).forEach(function (om) {
+                if (om !== m && !om.defeated && om.noQuiz && Math.hypot(om.x - m.x, om.y - m.y) <= 1.2) {
+                  applyDamageAndKnockbackToMonster(om, Math.max(1, Math.round(getBaseAtk() * 0.3)), true, '⚡');
+                }
+              });
+            }
+          } else {
+            hitMonsterByAttack(m, 0);
+            if (state.battle) jBattle = true;
+          }
+        });
+        if (jBattle) break;
+        continue;
+      }
+      if (pr.kind === 'd2_ice_arrow' || pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_titan_fan' || pr.kind === 'd2_hydra_fire') {
+        const stepDist = Math.hypot(pr.vx, pr.vy) * dt;
+        pr.x += pr.vx * dt;
+        pr.y += pr.vy * dt;
+        pr.distLeft -= stepDist;
+        if (pr.distLeft <= 0 || !window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(pr.x), Math.round(pr.y))) {
+          state.projectiles.splice(pi, 1);
+          continue;
+        }
+        const d2Prop = state.zoneProps.find(function (p) { return !p.cut && Math.hypot(p.x - pr.x, p.y - pr.y) <= 0.6; });
+        if (d2Prop) cutPropBySlash(d2Prop, nowMs);
+        let d2Battle = false;
+        (state.zoneMonsters || []).forEach(function (m) {
+          if (m.defeated || (pr.hitSet && pr.hitSet.indexOf(m) !== -1)) return;
+          if (pr.noQuizOnly && !m.noQuiz) return;
+          if (Math.hypot(m.x - pr.x, m.y - pr.y) > getMonsterProjRadius(m)) return;
+          if (!pr.hitSet) pr.hitSet = [];
+          pr.hitSet.push(m);
+          if (m.noQuiz) {
+            const ratio = pr.kind === 'd2_ice_arrow' ? 0.35 : (pr.kind === 'd2_wind_arrow' ? 0.7 : (pr.kind === 'd2_titan_fan' ? 0.9 : 0.3));
+            const dmgVal = pr.dmgOverride || Math.max(1, Math.round(getBaseAtk() * ratio));
+            applyDamageAndKnockbackToMonster(m, dmgVal, pr.kind === 'd2_wind_arrow', pr.kind === 'd2_ice_arrow' ? '❄️' : (pr.kind === 'd2_hydra_fire' ? '🔥' : '⚡'));
+            if (pr.kind === 'd2_ice_arrow' && !m.defeated && Math.random() < 0.25) {
+              m.frozenUntil = nowMs + 1000;
+              m.stunUntil = Math.max(m.stunUntil || 0, nowMs + 1000);
+            }
+            if (pr.kind === 'd2_wind_arrow' && !m.defeated) {
+              const sp = Math.hypot(pr.vx, pr.vy) || 1;
+              const kx = m.x + (pr.vx / sp) * 1.5;
+              const ky = m.y + (pr.vy / sp) * 1.5;
+              if (window.U3_MAPS && window.U3_MAPS.isTileWalkable(state.zoneId, Math.round(kx), Math.round(ky))) { m.x = kx; m.y = ky; }
+            }
+          } else if (!pr.noQuizOnly) {
+            hitMonsterByAttack(m, 0);
+            if (state.battle) d2Battle = true;
+          }
+          if (!pr.piercing) pr.distLeft = -1;
+        });
+        if (pr.distLeft <= 0) state.projectiles.splice(pi, 1);
+        if (d2Battle) break;
+        continue;
+      }
       if (pr.kind === 'boomerang') {
         const spd = pr.speed || 11.5;
         if (!pr.returning) {
@@ -6031,12 +6604,28 @@
     const isVineChain = hasVineChainSkill();
     const isTideSpear = hasTideSpearSkill();
     const isRockGuandao = hasRockGuandaoSkill();
+    const isD2Buriza = hasD2Skill('d2_buriza');
+    const isD2Hydra = hasD2Skill('d2_hydra_staff');
+    const isD2Chain = hasD2Skill('d2_chain_staff');
+    const isD2Windforce = hasD2Skill('d2_windforce');
+    const isD2Botd = hasD2Skill('d2_botd');
+    const isD2Grandfather = hasD2Skill('d2_grandfather');
+    const isD2Titan = hasD2Skill('d2_titan');
+    const isD2Oculus = hasD2Skill('d2_oculus');
+    const isD2Alibaba = hasD2Skill('d2_alibaba');
+    const isD2Schaefer = hasD2Skill('d2_schaefer');
     if (isRockGuandao) {
       if (now - (state.rockSlashMs || 0) < 380) return;
       state.rockSlashMs = now;
+    } else if (isD2Windforce) {
+      if (now - (state.d2LastSlashMs || 0) < 175) return;
+      state.d2LastSlashMs = now;
+    } else if (isD2Grandfather) {
+      if (now - (state.d2LastSlashMs || 0) < 350) return;
+      state.d2LastSlashMs = now;
     }
     const hasCustomSwing = wId && art.WEAPON_SWING_SPRITES && art.WEAPON_SWING_SPRITES[wId];
-    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff' || wId === 'eq_wpn_police_baton' || wId === 'eq_wpn_five_power_gun' || wId === 'eq_wpn_hell_boomerang' || wId === 'eq_wpn_hell_grenade' || wId === 'eq_wpn_hell_chain_staff' || wId === 'eq_wpn_flame_sword' || wId === 'eq_wpn_vine_chain' || wId === 'eq_wpn_tide_spear' || wId === 'eq_wpn_rock_guandao' || wId === 'eq_wpn_hell_incense_sword' || wId === 'eq_wpn_hell_judgment_staff' || wId === 'eq_wpn_hell_rights_sword' || wId === 'eq_wpn_hell_abacus' || wId === 'eq_wpn_hell_gavel') ? wId : 'starter');
+    const weaponKey = hasCustomSwing ? wId : ((wId === 'eq_wpn_ai_saber' || wId === 'eq_wpn_magnifier' || wId === 'eq_wpn_wave_blade' || wId === 'eq_wpn_crimson_blade' || wId === 'eq_wpn_star_wand' || wId === 'eq_wpn_bow' || wId === 'eq_wpn_fire_wand' || wId === 'eq_wpn_ice_wand' || wId === 'eq_wpn_black_dragon_sword' || wId === 'eq_wpn_bamboo_brush' || wId === 'eq_wpn_wind_tornado_staff' || wId === 'eq_wpn_earth_god_staff' || wId === 'eq_wpn_order_scale_staff' || wId === 'eq_wpn_police_baton' || wId === 'eq_wpn_five_power_gun' || wId === 'eq_wpn_hell_boomerang' || wId === 'eq_wpn_hell_grenade' || wId === 'eq_wpn_hell_chain_staff' || wId === 'eq_wpn_flame_sword' || wId === 'eq_wpn_vine_chain' || wId === 'eq_wpn_tide_spear' || wId === 'eq_wpn_rock_guandao' || wId === 'eq_wpn_hell_incense_sword' || wId === 'eq_wpn_hell_judgment_staff' || wId === 'eq_wpn_hell_rights_sword' || wId === 'eq_wpn_hell_abacus' || wId === 'eq_wpn_hell_gavel' || wId.indexOf('eq_wpn_d2_') === 0) ? wId : 'starter');
     const colorMap = {
       eq_wpn_ai_saber: '#38BDF8',
       eq_wpn_wave_blade: '#10B981',
@@ -6065,13 +6654,23 @@
       eq_wpn_hell_rights_sword: '#7DD3FC',
       eq_wpn_hell_abacus: '#FACC15',
       eq_wpn_hell_gavel: '#38BDF8',
+      eq_wpn_d2_buriza: '#7DD3FC',
+      eq_wpn_d2_hydra_staff: '#F97316',
+      eq_wpn_d2_chain_staff: '#38BDF8',
+      eq_wpn_d2_windforce: '#5EEAD4',
+      eq_wpn_d2_botd: '#84CC16',
+      eq_wpn_d2_grandfather: '#FACC15',
+      eq_wpn_d2_titan: '#60A5FA',
+      eq_wpn_d2_oculus: '#A78BFA',
+      eq_wpn_d2_alibaba: '#FACC15',
+      eq_wpn_d2_schaefer: '#FDE047',
       starter: '#FACC15'
     };
     const color = colorMap[weaponKey] || '#FACC15';
     const secondaryColor = isDragonSword ? '#FCA5A5' : (isBambooBrush ? '#64748B' : (isFiveGun ? '#38BDF8' : (isOrderStaff ? '#38BDF8' : (isPoliceBaton ? '#EF4444' : ((isWindStaff || isEarthStaff) ? '#34D399' : '#FFFFFF')))));
     state.slashAnim = {
       angle: dirVec.angle, dx: dirVec.dx, dy: dirVec.dy, color: color, secondaryColor: secondaryColor, weaponKey: weaponKey,
-      isDragonFlame: isDragonSword, aimOnly: isBow, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff,
+      isDragonFlame: isDragonSword, aimOnly: isBow || isD2Buriza || isD2Windforce, isEarthPulse: isEarthStaff, isOrderBeam: isOrderStaff,
       isFiveBeam: isFiveGun, isBatonWave: isPoliceBaton,
       originX: state.px, originY: state.py,
       burstX: state.px + dirVec.dx * 6.5, burstY: state.py + dirVec.dy * 6.5,
@@ -6338,16 +6937,134 @@
     }
 
     // 2. 近戰砍中巡邏怪物／Boss（免答題怪直接揮砍扣血＋擊退；答題怪觸發 QUIZ_FREEZE）
-    if (!isEarthStaff && !isOrderStaff && !isFiveGun && !isPoliceBaton && !isHellBoomerang && !isHellGrenade && !isHellChainStaff && !isVineChain && !isTideSpear && !isRockGuandao) {
+    if (!isEarthStaff && !isOrderStaff && !isFiveGun && !isPoliceBaton && !isHellBoomerang && !isHellGrenade && !isHellChainStaff && !isVineChain && !isTideSpear && !isRockGuandao && !isD2Buriza && !isD2Windforce && !isD2Titan && !isD2Grandfather) {
       const hitMon = state.zoneMonsters.find(function (m) {
         if (m.defeated) return false;
         return Math.hypot(m.x - slashX, m.y - slashY) <= getMonsterMeleeRadius(m);
       });
       if (hitMon) {
-        hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
+        if (isD2Chain && hitMon.noQuiz) {
+          const ratios = [0.6, 0.45, 0.35, 0.25];
+          const chained = [hitMon];
+          let curM = hitMon;
+          const baseAtkD2 = getBaseAtk();
+          if (!Array.isArray(state.chainLightningAnims)) state.chainLightningAnims = [];
+          applyDamageAndKnockbackToMonster(hitMon, Math.max(1, Math.round(baseAtkD2 * ratios[0])), true, '⚡');
+          for (let ci = 1; ci < ratios.length; ci += 1) {
+            let nextM = null; let bestD = 2.0;
+            state.zoneMonsters.forEach(function (cand) {
+              if (cand.defeated || !cand.noQuiz || chained.indexOf(cand) !== -1) return;
+              const d = Math.hypot(cand.x - curM.x, cand.y - curM.y);
+              if (d <= bestD) { bestD = d; nextM = cand; }
+            });
+            if (!nextM) break;
+            chained.push(nextM);
+            state.chainLightningAnims.push({ x0: curM.x, y0: curM.y, x1: nextM.x, y1: nextM.y, bornMs: now, until: now + 240 });
+            applyDamageAndKnockbackToMonster(nextM, Math.max(1, Math.round(baseAtkD2 * ratios[ci])), true, '⚡');
+            curM = nextM;
+          }
+        } else {
+          hitMonsterByAttack(hitMon, hasEquippedSkill('heavy_cleave') ? 5 : 0);
+        }
+        if (isD2Botd && hitMon.noQuiz) {
+          state.d2BotdHealTimes = (state.d2BotdHealTimes || []).filter(function (t) { return now - t < 1000; });
+          if (state.d2BotdHealTimes.length < 2) {
+            state.d2BotdHealTimes.push(now);
+            state.hp = Math.min(getMaxHp(), state.hp + 2);
+            spawnFloatText(state.px, state.py - 0.8, '☠️ +2 ❤️', '#84CC16');
+            updateHud();
+          }
+        }
+        if (isD2Alibaba && hitMon.noQuiz && Math.random() < 0.15) {
+          spawnDrop(hitMon.x, hitMon.y, 'coin', Math.max(1, Math.round(2 * getCoinMultiplier())));
+        }
+        if (isD2Schaefer && hitMon.noQuiz && Math.random() < 0.20) {
+          const sDmg = Math.max(1, Math.round(getBaseAtk() * 0.4));
+          state.zoneMonsters.forEach(function (om) {
+            if (!om.defeated && om.noQuiz && Math.hypot(om.x - hitMon.x, om.y - hitMon.y) <= 1.2) {
+              applyDamageAndKnockbackToMonster(om, sDmg, true, '🔨');
+            }
+          });
+        }
         if (state.battle) return;
         if (!hitMon.noQuiz) return;
       }
+    }
+
+    // 2.5 暗黑傳說武器普攻特效（布理薩 / 炎龍召喚 / 風之力 / 祖父巨劍 / 泰坦標槍）
+    if (isD2Hydra) {
+      if (!Array.isArray(state.d2Hydras)) state.d2Hydras = [];
+      const zDimsH = window.U3_MAPS.getZoneDims(state.zoneId);
+      const hx = Math.max(1, Math.min(zDimsH.w - 2, state.px + dirVec.dx * 1.5));
+      const hy = Math.max(1, Math.min(zDimsH.h - 2, state.py + dirVec.dy * 1.5));
+      if (state.d2Hydras.length >= 2) state.d2Hydras.shift();
+      state.d2Hydras.push({ x: hx, y: hy, bornMs: now, until: now + 4000, lastShootMs: now - 500 });
+    } else if (isD2Buriza) {
+      for (let bi = -2; bi <= 2; bi += 1) {
+        const ang = dirVec.angle + bi * (Math.PI / 12);
+        state.projectiles.push({
+          x: state.px + Math.cos(ang) * 0.45,
+          y: state.py + Math.sin(ang) * 0.45,
+          vx: Math.cos(ang) * 12.0,
+          vy: Math.sin(ang) * 12.0,
+          angle: ang,
+          kind: 'd2_ice_arrow',
+          color: '#7DD3FC',
+          piercing: true,
+          hitSet: [],
+          distLeft: 3.0,
+          bornMs: now
+        });
+      }
+    } else if (isD2Windforce) {
+      state.projectiles.push({
+        x: state.px + dirVec.dx * 0.45,
+        y: state.py + dirVec.dy * 0.45,
+        vx: dirVec.dx * 14.0,
+        vy: dirVec.dy * 14.0,
+        angle: dirVec.angle,
+        kind: 'd2_wind_arrow',
+        color: '#5EEAD4',
+        piercing: true,
+        hitSet: [],
+        distLeft: 4.0,
+        bornMs: now
+      });
+    } else if (isD2Titan) {
+      const hasActiveJavelin = (state.projectiles || []).some(function (p) { return p.kind === 'd2_javelin'; });
+      if (!hasActiveJavelin) {
+        state.projectiles.push({
+          x: state.px + dirVec.dx * 0.45,
+          y: state.py + dirVec.dy * 0.45,
+          vx: dirVec.dx * 11.5,
+          vy: dirVec.dy * 11.5,
+          angle: dirVec.angle,
+          kind: 'd2_javelin',
+          color: '#60A5FA',
+          speed: 11.5,
+          distLeft: 3.5,
+          returning: false,
+          hitSet: [],
+          bornMs: now
+        });
+      }
+    } else if (isD2Grandfather) {
+      spawnHellFxAnim('fx_d2_earth_slash', state.px + dirVec.dx * 1.1, state.py + dirVec.dy * 1.1, 1.8, 360, dirVec.angle);
+      state.zoneProps.forEach(function (p) {
+        if (!p.cut && Math.hypot(p.x - state.px, p.y - state.py) <= 1.8) cutPropBySlash(p, now);
+      });
+      let gfQuiz = null; let gfBest = Infinity;
+      const gfDmg = Math.max(1, Math.round(getBaseAtk() * 0.8));
+      state.zoneMonsters.forEach(function (m) {
+        if (m.defeated) return;
+        const dx = m.x - state.px; const dy = m.y - state.py;
+        const d = Math.hypot(dx, dy);
+        if (d > 1.8 + (m.isBoss ? 0.45 : 0.2)) return;
+        if ((dx * dirVec.dx + dy * dirVec.dy) < -0.1) return;
+        if (m.noQuiz) applyDamageAndKnockbackToMonster(m, gfDmg, true, '⚔️');
+        else if (d < gfBest) { gfBest = d; gfQuiz = m; }
+      });
+      if (gfQuiz && !state.battle) { hitMonsterByAttack(gfQuiz, 0); if (state.battle) return; }
     }
 
     // 3. 若裝備遠距武器（地獄武器 / 蒼藍旋風魔導杖 / 黑龍炎魔劍 / 獵鷹神弓 / 火焰魔杖 / 冰晶魔杖 / 波紋聖劍 / 星願魔法杖 / 文墨竹筆），發射對應投射物！
@@ -6530,6 +7247,11 @@
       showToast('🔨 民主議事槌「議事重擊」冷卻中（剩餘 ' + remSec + ' 秒）…');
       return;
     }
+    if (hasD2Skill('d2_grandfather') && performance.now() < (state.d2GrandfatherQCdUntil || 0)) {
+      const remSec = Math.ceil((state.d2GrandfatherQCdUntil - performance.now()) / 1000);
+      showToast('⚔️ 祖父巨劍「大地斬」冷卻中（剩餘 ' + remSec + ' 秒）…');
+      return;
+    }
     if ((state.magic || 0) < 100) {
       showToast('⚡ 聚氣尚在累積中（目前 ' + Math.floor(state.magic || 0) + '%），答對 5 題或擊倒小怪（3 隻＝1 題）集滿 100% 即可施放！');
       return;
@@ -6575,6 +7297,13 @@
     const hellU4QKind = getHellUnit4WeaponQKind();
     if (hellU4QKind) {
       executeHellUnit4WeaponQ(hellU4QKind, now);
+      updateHud();
+      saveProgress(false);
+      return;
+    }
+    const d2QKind = getD2WeaponQKind();
+    if (d2QKind) {
+      executeD2WeaponQ(d2QKind, now);
       updateHud();
       saveProgress(false);
       return;
@@ -8430,13 +9159,24 @@
         ctx.moveTo(-18, 0);
         ctx.lineTo(-26, 6);
         ctx.stroke();
-      } else if (pr.kind === 'boomerang') {
-        const bImg = getLoadedImg((getArt().WEAPON_SWING_SPRITES || {}).eq_wpn_hell_boomerang);
+      } else if (pr.kind === 'boomerang' || pr.kind === 'd2_javelin') {
+        const bKey = pr.kind === 'd2_javelin' ? 'eq_wpn_d2_titan' : 'eq_wpn_hell_boomerang';
+        const bImg = getLoadedImg((getArt().WEAPON_SWING_SPRITES || {})[bKey]);
         ctx.rotate((nowMs - pr.bornMs) * 0.022);
-        ctx.shadowColor = '#34D399';
+        ctx.shadowColor = pr.kind === 'd2_javelin' ? '#60A5FA' : '#34D399';
         ctx.shadowBlur = 12;
         if (bImg) ctx.drawImage(bImg, -26, -26, 52, 52);
-        else { ctx.strokeStyle = '#10B981'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 1.4); ctx.stroke(); }
+        else { ctx.strokeStyle = pr.color || '#10B981'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 1.4); ctx.stroke(); }
+      } else if (pr.kind === 'd2_ice_arrow' || pr.kind === 'd2_wind_arrow' || pr.kind === 'd2_titan_fan' || pr.kind === 'd2_hydra_fire') {
+        ctx.rotate(pr.angle);
+        ctx.shadowColor = pr.color || '#7DD3FC';
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = pr.color || '#7DD3FC';
+        if (pr.kind === 'd2_hydra_fire') {
+          ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(-14, -6); ctx.lineTo(-9, 0); ctx.lineTo(-14, 6); ctx.closePath(); ctx.fill();
+        }
       } else if (pr.kind === 'grenade') {
         const gImg = getLoadedImg((getArt().WEAPON_SWING_SPRITES || {}).eq_wpn_hell_grenade);
         const arcPx = (pr.arcZ || 0) * DRAW_TILE;
@@ -8866,6 +9606,31 @@
       }
       ctx.restore();
     });
+
+    if (Array.isArray(state.d2Hydras) && state.d2Hydras.length > 0) {
+      const hImg = getLoadedImg((getArt().AURA_FX || {}).fx_d2_fire_dragon);
+      state.d2Hydras.forEach(function (hy) {
+        const hx = (hy.x - camX) * DRAW_TILE + DRAW_TILE / 2;
+        const hyP = (hy.y - camY) * DRAW_TILE + DRAW_TILE / 2 + Math.sin(nowMs * 0.01) * 4;
+        ctx.save();
+        ctx.fillStyle = 'rgba(249,115,22,0.28)';
+        ctx.beginPath(); ctx.ellipse(hx, hyP + 18, 22, 8, 0, 0, Math.PI * 2); ctx.fill();
+        if (hImg) ctx.drawImage(hImg, hx - 28, hyP - 28, 56, 56);
+        else { ctx.fillStyle = '#F97316'; ctx.beginPath(); ctx.arc(hx, hyP, 14, 0, Math.PI * 2); ctx.fill(); }
+        ctx.restore();
+      });
+    }
+    if (state.d2InfernoDragon && nowMs < state.d2InfernoDragon.until) {
+      const dImg = getLoadedImg((getArt().AURA_FX || {}).fx_d2_fire_dragon);
+      const angD = (nowMs - state.d2InfernoDragon.bornMs) * 0.005;
+      const dxD = (state.px - camX) * DRAW_TILE + DRAW_TILE / 2 + Math.cos(angD) * DRAW_TILE * 1.4;
+      const dyD = (state.py - camY) * DRAW_TILE + DRAW_TILE / 2 + Math.sin(angD) * DRAW_TILE * 1.4;
+      ctx.save();
+      ctx.shadowColor = '#F97316';
+      ctx.shadowBlur = 16;
+      if (dImg) ctx.drawImage(dImg, dxD - 42, dyD - 42, 84, 84);
+      ctx.restore();
+    }
 
     // 10.9 主角受擊衝擊波圈
     (state.heroHitRings || []).forEach(function (hr) {
@@ -10517,6 +11282,10 @@
       } else if (target.hasAttribute('data-opt-idx')) handleBattleAnswer(Number(target.getAttribute('data-opt-idx')));
       else if (target.hasAttribute('data-buy-id')) {
         const eq = getEquipDef(target.getAttribute('data-buy-id'));
+        if (eq && eq.requiresFinalClear && !hasClearedFinalBoss()) {
+          showToast('🔒 須先擊敗最終魔王「暗黑知識」後才能解鎖購買！');
+          return;
+        }
         if (eq && !eq.bossDropOnly && state.coins >= eq.price) {
           syncActiveHeroEquippedRef();
           const curHeroId = (state.heroBuild && state.heroBuild.heroId) || 'zhen';
@@ -10601,6 +11370,7 @@
           renderModal();
         }
       } else if (target.hasAttribute('data-shop-tab')) { state.shopTab = target.getAttribute('data-shop-tab') || 'weapon'; AudioEngine.playCursor(); renderModal(); }
+      else if (target.hasAttribute('data-shop-owned')) { state.shopOwnedFilter = target.getAttribute('data-shop-owned') || 'all'; AudioEngine.playCursor(); renderModal(); }
       else if (target.hasAttribute('data-codex-tab')) { state.modalTab = target.getAttribute('data-codex-tab'); renderModal(); }
       else if (target.hasAttribute('data-warp-zone')) {
         const zid = target.getAttribute('data-warp-zone');
